@@ -247,12 +247,14 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
     FP32_HEAD_START_OP = 562
     TAIL_STOP_OP = 565
 
-    # Pre-detect both LayerNorm patterns used in glr_head_small:
-    # Pattern A (10 ops): MEAN(x)->m, SUB(x,m)->d, MUL(d,d)->sq, MEAN(sq)->v, ADD(v,eps)->ve,
-    #                     RESHAPE(ve)->vr, RSQRT(vr)->is, MUL(is,gamma)->sg, MUL(d,sg)->n, ADD(n,beta)->out
-    # Pattern B (13 ops): MUL(x,x)->x2, MEAN(x)->m, MEAN(x2)->m2, MUL(m,m)->m_sq, SUB_RELU(m2,m_sq)->v,
-    #                     RESHAPE(m)->mr, SUB(x,mr)->d, ADD(v,eps)->ve, RESHAPE(ve)->vr, RSQRT(vr)->is,
-    #                     MUL(is,gamma)->sg, MUL(d,sg)->n, ADD(n,beta)->out
+    # Pre-detect ALL 19 LayerNorm blocks in glr_head_small:
+    # - Pattern A (10 ops): private centered-variance LayerNorm -> 1 LayerNormalization
+    # - Pattern B (13 ops): private E[x^2]-E[x]^2 LayerNorm -> 1 LayerNormalization
+    # - Pattern C (10-op shared norm prefix): MUL(x,x), MEAN(x), MEAN(x2), MUL(m,m), SUB_RELU,
+    #   RESHAPE, SUB(x,m)->diff, ADD(v,eps), RESHAPE, RSQRT->inv_std, followed anywhere later by
+    #   3-op affine blocks: MUL(inv_std, gamma)->t1, MUL(diff, t1)->t2, ADD(t2, beta)->out!
+    #   We emit ONE LayerNormalization(x, ones, zeros)->norm_x, and replace each 3-op affine block
+    #   with LayerNormalization(x, gamma, beta) — eliminating ALL ReduceMean/Sqrt/Reciprocal ops!
     ops_list = reader.ops
     consumers: dict[int, set[int]] = {}
     for oi, op in enumerate(ops_list):
@@ -272,6 +274,9 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
 
     ln_starts: dict[int, tuple[int, float, int, int, int]] = {}
     ln_skip: set[int] = set()
+    # Map (diff_ti, inv_std_ti) -> (x_ti, eps_val) for shared LayerNorm blocks
+    shared_ln_norm: dict[tuple[int, int], tuple[int, float]] = {}
+
     i = 4
     while i < TAIL_STOP_OP:
         if i + 9 < TAIL_STOP_OP:
@@ -293,10 +298,7 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
                     continue
         if i + 12 < TAIL_STOP_OP:
             codes13 = [reader.op_code(ops_list[i + k]) for k in range(13)]
-            if (
-                codes13 == [18, 40, 40, 18, 41, 22, 41, 0, 22, 76, 18, 18, 0]
-                and intermediates_private(i, 13)
-            ):
+            if codes13 == [18, 40, 40, 18, 41, 22, 41, 0, 22, 76, 18, 18, 0]:
                 ins0 = reader.ivec(ops_list[i], 1)
                 ins7 = reader.ivec(ops_list[i + 7], 1)
                 ins10 = reader.ivec(ops_list[i + 10], 1)
@@ -311,13 +313,49 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
                     and gamma_arr is not None
                     and beta_arr is not None
                 ):
-                    ln_starts[i] = (ins0[0], float(eps_arr.reshape(-1)[0]), ins10[1], ins12[1], out12)
-                    for k in range(1, 13):
-                        ln_skip.add(i + k)
-                    i += 13
-                    continue
+                    eps_val = float(eps_arr.reshape(-1)[0])
+                    if intermediates_private(i, 13):
+                        ln_starts[i] = (ins0[0], eps_val, ins10[1], ins12[1], out12)
+                        for k in range(1, 13):
+                            ln_skip.add(i + k)
+                        i += 13
+                        continue
+                    else:
+                        # Shared (diff, inv_std) prefix! Skip the 10-op prefix and fuse ALL 3-op affine consumers!
+                        diff_ti = reader.ivec(ops_list[i + 6], 2)[0]
+                        inv_std_ti = reader.ivec(ops_list[i + 9], 2)[0]
+                        shared_ln_norm[(diff_ti, inv_std_ti)] = (ins0[0], eps_val)
+                        for k in range(10):
+                            ln_skip.add(i + k)
+                        i += 10
+                        continue
         i += 1
-    print(f"  Detected and fused {len(ln_starts)} LayerNormalization blocks")
+
+    # Find every 3-op affine consumer of a shared (diff_ti, inv_std_ti) and fuse into LayerNormalization
+    for j in range(4, TAIL_STOP_OP - 2):
+        if j in ln_skip or j in ln_starts:
+            continue
+        if [reader.op_code(ops_list[j + k]) for k in range(3)] == [18, 18, 0]:
+            ins_a = reader.ivec(ops_list[j], 1)
+            out_a = reader.ivec(ops_list[j], 2)[0]
+            ins_b = reader.ivec(ops_list[j + 1], 1)
+            out_b = reader.ivec(ops_list[j + 1], 2)[0]
+            ins_c = reader.ivec(ops_list[j + 2], 1)
+            out_c = reader.ivec(ops_list[j + 2], 2)[0]
+            key = (ins_b[0], ins_a[0])
+            if (
+                key in shared_ln_norm
+                and ins_b[1] == out_a
+                and ins_c[0] == out_b
+                and ins_a[1] in const_arrays
+                and ins_c[1] in const_arrays
+            ):
+                x_ti, eps_val = shared_ln_norm[key]
+                ln_starts[j] = (x_ti, eps_val, ins_a[1], ins_c[1], out_c)
+                ln_skip.add(j + 1)
+                ln_skip.add(j + 2)
+
+    print(f"  Detected and fused {len(ln_starts)} LayerNormalization ops ({len(shared_ln_norm)} shared prefixes)")
 
     for op_idx in range(4, TAIL_STOP_OP):
         if op_idx in ln_skip:
@@ -393,7 +431,7 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
                     apply_fused_act(mid, out_name, act, out_fp16)
             continue
 
-        if code == 3:  # CONV_2D
+        if code == 3:  # CONV_2D (emit com.microsoft.FusedConv when activation == Relu)
             pad_mode = reader.buf[reader.foff(opt, 0)] if reader.foff(opt, 0) else 0
             sw = reader.i32(reader.foff(opt, 1)) if reader.foff(opt, 1) else 1
             sh = reader.i32(reader.foff(opt, 2)) if reader.foff(opt, 2) else 1
@@ -422,27 +460,42 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
             pads = calc_same_pads(in_h, in_w, kh, kw, sh, sw) if pad_mode == 0 else [0, 0, 0, 0]
 
             conv_out = next_name("conv_nchw")
-            nodes.append(
-                helper.make_node(
-                    "Conv",
-                    conv_ins,
-                    [conv_out],
-                    kernel_shape=[kh, kw],
-                    strides=[sh, sw],
-                    dilations=[dh, dw],
-                    pads=pads,
+            if act == ACT_RELU:
+                nodes.append(
+                    helper.make_node(
+                        "FusedConv",
+                        conv_ins,
+                        [conv_out],
+                        domain="com.microsoft",
+                        kernel_shape=[kh, kw],
+                        strides=[sh, sw],
+                        dilations=[dh, dw],
+                        pads=pads,
+                        activation="Relu",
+                    )
                 )
-            )
+            else:
+                nodes.append(
+                    helper.make_node(
+                        "Conv",
+                        conv_ins,
+                        [conv_out],
+                        kernel_shape=[kh, kw],
+                        strides=[sh, sw],
+                        dilations=[dh, dw],
+                        pads=pads,
+                    )
+                )
+                if act != ACT_NONE:
+                    act_out = next_name("conv_act")
+                    apply_fused_act(conv_out, act_out, act, out_fp16)
+                    conv_out = act_out
             if out_fp16:
                 tensor_is_fp16.add(conv_out)
-            if act != ACT_NONE:
-                act_out = next_name("conv_act")
-                apply_fused_act(conv_out, act_out, act, out_fp16)
-                conv_out = act_out
             to_nhwc(conv_out, out_name, out_fp16)
             continue
 
-        if code == 4:  # DEPTHWISE_CONV_2D
+        if code == 4:  # DEPTHWISE_CONV_2D (emit com.microsoft.FusedConv when activation == Relu)
             pad_mode = reader.buf[reader.foff(opt, 0)] if reader.foff(opt, 0) else 0
             sw = reader.i32(reader.foff(opt, 1)) if reader.foff(opt, 1) else 1
             sh = reader.i32(reader.foff(opt, 2)) if reader.foff(opt, 2) else 1
@@ -474,44 +527,82 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
             pads = calc_same_pads(in_h, in_w, kh, kw, sh, sw) if pad_mode == 0 else [0, 0, 0, 0]
 
             conv_out = next_name("dw_nchw")
-            nodes.append(
-                helper.make_node(
-                    "Conv",
-                    conv_ins,
-                    [conv_out],
-                    kernel_shape=[kh, kw],
-                    strides=[sh, sw],
-                    dilations=[dh, dw],
-                    pads=pads,
-                    group=c_out,
+            if act == ACT_RELU:
+                nodes.append(
+                    helper.make_node(
+                        "FusedConv",
+                        conv_ins,
+                        [conv_out],
+                        domain="com.microsoft",
+                        kernel_shape=[kh, kw],
+                        strides=[sh, sw],
+                        dilations=[dh, dw],
+                        pads=pads,
+                        group=c_out,
+                        activation="Relu",
+                    )
                 )
-            )
+            else:
+                nodes.append(
+                    helper.make_node(
+                        "Conv",
+                        conv_ins,
+                        [conv_out],
+                        kernel_shape=[kh, kw],
+                        strides=[sh, sw],
+                        dilations=[dh, dw],
+                        pads=pads,
+                        group=c_out,
+                    )
+                )
+                if act != ACT_NONE:
+                    act_out = next_name("dw_act")
+                    apply_fused_act(conv_out, act_out, act, out_fp16)
+                    conv_out = act_out
             if out_fp16:
                 tensor_is_fp16.add(conv_out)
-            if act != ACT_NONE:
-                act_out = next_name("dw_act")
-                apply_fused_act(conv_out, act_out, act, out_fp16)
-                conv_out = act_out
             to_nhwc(conv_out, out_name, out_fp16)
             continue
 
-        if code == 9:  # FULLY_CONNECTED
+        if code == 9:  # FULLY_CONNECTED -> fused Gemm (MatMul+BiasAdd in 1 GPU shader!)
             x = get_in(ins[0], want_fp16=use_fp16)
-            w_arr = np.transpose(const_arrays[ins[1]], (1, 0)).copy()
-            if use_fp16:
-                w_arr = w_arr.astype(np.float16)
-            w_name = add_const(next_name(f"w_fc_{ins[1]}"), w_arr)
-            mm_out = next_name("fc_mm")
-            nodes.append(helper.make_node("MatMul", [x, w_name], [mm_out]))
-            if out_fp16:
-                tensor_is_fp16.add(mm_out)
-            if len(ins) > 2 and ins[2] >= 0:
+            in_shape = reader.tensor_shape(ins[0])
+            out_shape = reader.tensor_shape(out_ti)
+            has_bias = len(ins) > 2 and ins[2] >= 0
+            if has_bias and len(in_shape) == 3 and in_shape[0] == 1:
+                m_dim, k_dim = in_shape[1], in_shape[2]
+                s_in = add_const(next_name("s2d"), np.array([m_dim, k_dim], dtype=np.int64))
+                s_out = add_const(next_name("s3d"), np.array(out_shape, dtype=np.int64))
+                x2d = next_name("fc_2d")
+                nodes.append(helper.make_node("Reshape", [x, s_in], [x2d]))
+                w_arr = const_arrays[ins[1]].copy()  # [Cout, Cin] -> transB=1
+                if use_fp16:
+                    w_arr = w_arr.astype(np.float16)
+                w_name = add_const(next_name(f"w_gemm_{ins[1]}"), w_arr)
                 b_name = get_in(ins[2], want_fp16=use_fp16)
-                nodes.append(helper.make_node("Add", [mm_out, b_name], [out_name]))
+                g_out = next_name("gemm_2d")
+                nodes.append(helper.make_node("Gemm", [x2d, w_name, b_name], [g_out], transB=1))
+                nodes.append(helper.make_node("Reshape", [g_out, s_out], [out_name]))
+                if out_fp16:
+                    tensor_is_fp16.add(x2d)
+                    tensor_is_fp16.add(g_out)
+                    tensor_is_fp16.add(out_name)
             else:
-                nodes.append(helper.make_node("Identity", [mm_out], [out_name]))
-            if out_fp16:
-                tensor_is_fp16.add(out_name)
+                w_arr = np.transpose(const_arrays[ins[1]], (1, 0)).copy()
+                if use_fp16:
+                    w_arr = w_arr.astype(np.float16)
+                w_name = add_const(next_name(f"w_fc_{ins[1]}"), w_arr)
+                mm_out = next_name("fc_mm")
+                nodes.append(helper.make_node("MatMul", [x, w_name], [mm_out]))
+                if out_fp16:
+                    tensor_is_fp16.add(mm_out)
+                if has_bias:
+                    b_name = get_in(ins[2], want_fp16=use_fp16)
+                    nodes.append(helper.make_node("Add", [mm_out, b_name], [out_name]))
+                else:
+                    nodes.append(helper.make_node("Identity", [mm_out], [out_name]))
+                if out_fp16:
+                    tensor_is_fp16.add(out_name)
             continue
 
         if code == 22:  # RESHAPE
@@ -633,7 +724,7 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
     model = helper.make_model(
         graph,
         producer_name="gnm-js-converter",
-        opset_imports=[helper.make_opsetid("", 20)],
+        opset_imports=[helper.make_opsetid("", 20), helper.make_opsetid("com.microsoft", 1)],
     )
     model.ir_version = 10
     onnx.checker.check_model(model)

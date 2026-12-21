@@ -214,8 +214,15 @@ export class OrtGlrSession {
     }
   }
 
+  private zeroCopyDisabled = false;
+
   get zeroCopyVideoActive(): boolean {
-    return this.usedZeroCopyCrop;
+    return this.usedZeroCopyCrop && !this.zeroCopyDisabled;
+  }
+
+  disableZeroCopyVideo(): void {
+    this.zeroCopyDisabled = true;
+    this.usedZeroCopyCrop = false;
   }
 
   static async create(
@@ -230,9 +237,9 @@ export class OrtGlrSession {
         ? ({
             name: 'webgpu',
             preferredLayout: 'NCHW',
-            storageBufferCacheMode: 'simple',
+            storageBufferCacheMode: 'bucket',
             uniformBufferCacheMode: 'simple',
-            defaultBufferCacheMode: 'simple',
+            defaultBufferCacheMode: 'bucket',
           } as ort.InferenceSession.ExecutionProviderConfig)
         : 'wasm';
 
@@ -273,7 +280,9 @@ export class OrtGlrSession {
     srcHeight: number,
     roi: CropRoi
   ): Promise<{ coords: Float32Array; vars: Float32Array } | null> {
-    if (!this.videoCropper || !this.inputGpuBuf || !this.inputGpuTensor) return null;
+    if (this.zeroCopyDisabled || !this.videoCropper || !this.inputGpuBuf || !this.inputGpuTensor) {
+      return null;
+    }
     const ok = this.videoCropper.cropVideoToBuffer(video, srcWidth, srcHeight, roi, this.inputGpuBuf);
     if (!ok) return null;
     this.usedZeroCopyCrop = true;

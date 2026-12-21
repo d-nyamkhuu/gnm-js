@@ -4,15 +4,15 @@ const GLR_SIZE = 448;
 const PLANE_SIZE = GLR_SIZE * GLR_SIZE; // 200,704
 
 /**
- * Zero-copy WebGPU compute shader that samples an HTMLVideoElement directly via
- * `GPUExternalTexture` (Apple Metal / D3D12 / Vulkan hardware video surface),
- * performs bilinear ROI cropping with black constant padding, applies ImageNet
- * normalization, and writes NCHW float32 `[1, 3, 448, 448]` directly into the
- * ONNX Runtime WebGPU input GPUBuffer — eliminating `2D Canvas`, `getImageData`,
- * JS pixel loops, and 2.4 MB CPU->GPU uploads every frame.
+ * Zero-copy GPU video crop + ImageNet normalization compute shader using a
+ * reusable `texture_2d<f32>` populated via `queue.copyExternalImageToTexture`.
+ *
+ * Unlike `importExternalTexture`, `copyExternalImageToTexture` respects iOS
+ * Safari's portrait camera orientation metadata (preventing 90-degree rotated
+ * frames) while staying 100% on the GPU (no `2D Canvas` or `getImageData`).
  */
 const CROP_NORMALIZE_WGSL = /* wgsl */ `
-@group(0) @binding(0) var videoTex: texture_external;
+@group(0) @binding(0) var videoTex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var<uniform> params: vec4<f32>;
 @group(0) @binding(3) var<storage, read_write> outBuf: array<f32>;
@@ -26,7 +26,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let v = params.y + (f32(gid.y) + 0.5) * params.w;
   var rgb = vec3<f32>(0.0, 0.0, 0.0);
   if (u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0) {
-    rgb = textureSampleBaseClampToEdge(videoTex, samp, vec2<f32>(u, v)).rgb;
+    rgb = textureSampleLevel(videoTex, samp, vec2<f32>(u, v), 0.0).rgb;
   }
   let idx = gid.y * 448u + gid.x;
   outBuf[idx] = (rgb.r - 0.485) * 4.3668122;
@@ -42,6 +42,12 @@ export class GpuVideoCropper {
   private readonly sampler: GPUSampler;
   private readonly paramBuffer: GPUBuffer;
   private readonly paramData = new Float32Array(4);
+
+  private videoTex: GPUTexture | null = null;
+  private videoTexW = 0;
+  private videoTexH = 0;
+  private cachedBindGroup: GPUBindGroup | null = null;
+  private cachedOutBuf: GPUBuffer | null = null;
   private disposed = false;
 
   constructor(device: GPUDevice) {
@@ -65,9 +71,8 @@ export class GpuVideoCropper {
   }
 
   /**
-   * Dispatches zero-copy GPU crop + ImageNet normalize from `video` directly
-   * into `outGpuBuffer` (`float32 [1, 3, 448, 448]`). Returns `true` if
-   * `importExternalTexture` succeeded, or `false` to fall back to CPU upload.
+   * Copies `video` to a reusable upright GPU texture via `copyExternalImageToTexture`
+   * and dispatches the crop+normalize shader directly into `outGpuBuffer`.
    */
   cropVideoToBuffer(
     video: HTMLVideoElement,
@@ -78,9 +83,27 @@ export class GpuVideoCropper {
   ): boolean {
     if (this.disposed || srcWidth <= 0 || srcHeight <= 0) return false;
     try {
-      const extTex = this.device.importExternalTexture({ source: video });
+      if (!this.videoTex || this.videoTexW !== srcWidth || this.videoTexH !== srcHeight) {
+        this.videoTex?.destroy();
+        this.videoTex = this.device.createTexture({
+          size: [srcWidth, srcHeight, 1],
+          format: 'rgba8unorm',
+          usage:
+            GPUTextureUsage.TEXTURE_BINDING |
+            GPUTextureUsage.COPY_DST |
+            GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+        this.videoTexW = srcWidth;
+        this.videoTexH = srcHeight;
+        this.cachedBindGroup = null;
+      }
 
-      // Map ROI destination pixel center (x + 0.5, y + 0.5) to normalized video UV [0..1]
+      this.device.queue.copyExternalImageToTexture(
+        { source: video, flipY: false },
+        { texture: this.videoTex },
+        [srcWidth, srcHeight]
+      );
+
       const invW = 1 / srcWidth;
       const invH = 1 / srcHeight;
       this.paramData[0] = roi.source.x * invW;
@@ -89,20 +112,23 @@ export class GpuVideoCropper {
       this.paramData[3] = (roi.source.height / GLR_SIZE) * invH;
       this.device.queue.writeBuffer(this.paramBuffer, 0, this.paramData);
 
-      const bindGroup = this.device.createBindGroup({
-        layout: this.bindGroupLayout,
-        entries: [
-          { binding: 0, resource: extTex },
-          { binding: 1, resource: this.sampler },
-          { binding: 2, resource: { buffer: this.paramBuffer } },
-          { binding: 3, resource: { buffer: outGpuBuffer } },
-        ],
-      });
+      if (!this.cachedBindGroup || this.cachedOutBuf !== outGpuBuffer) {
+        this.cachedOutBuf = outGpuBuffer;
+        this.cachedBindGroup = this.device.createBindGroup({
+          layout: this.bindGroupLayout,
+          entries: [
+            { binding: 0, resource: this.videoTex.createView() },
+            { binding: 1, resource: this.sampler },
+            { binding: 2, resource: { buffer: this.paramBuffer } },
+            { binding: 3, resource: { buffer: outGpuBuffer } },
+          ],
+        });
+      }
 
       const encoder = this.device.createCommandEncoder();
       const pass = encoder.beginComputePass();
       pass.setPipeline(this.pipeline);
-      pass.setBindGroup(0, bindGroup);
+      pass.setBindGroup(0, this.cachedBindGroup);
       pass.dispatchWorkgroups(28, 28, 1); // 28 * 16 = 448
       pass.end();
       this.device.queue.submit([encoder.finish()]);
@@ -115,6 +141,9 @@ export class GpuVideoCropper {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.videoTex?.destroy();
+    this.videoTex = null;
+    this.cachedBindGroup = null;
     this.paramBuffer.destroy();
   }
 }

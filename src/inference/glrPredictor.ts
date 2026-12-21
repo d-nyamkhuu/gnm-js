@@ -342,6 +342,44 @@ export class GlrPredictor {
       this.consecutiveLowConf = 0;
     } else {
       this.consecutiveLowConf++;
+      // Auto-guard: if zero-copy GPUCrop fails to detect a face for 4 frames, verify once with
+      // Canvas CPU crop (which always honors mobile EXIF/camera orientation); if Canvas works,
+      // permanently disable GPUCrop for this session.
+      if (
+        this.consecutiveLowConf === 4 &&
+        this.ortSession.zeroCopyVideoActive &&
+        source instanceof HTMLVideoElement
+      ) {
+        const testRoi = buildInitialCenteredRoi(srcWidth, srcHeight, GLR_INPUT_SIZE);
+        extractRoiNormalizedNchw(
+          source,
+          srcWidth,
+          srcHeight,
+          testRoi,
+          this.scratchCanvas,
+          this.scratchCtx,
+          this.inputNchw
+        );
+        const cpuCheck = await this.ortSession.runNchw(this.inputNchw);
+        const invDest = 1 / GLR_INPUT_SIZE;
+        let cnt = 0;
+        for (let i = 0; i < GLR_NUM_LANDMARKS; i++) {
+          const v = cpuCheck.vars[i];
+          if (Number.isFinite(v) && v >= 0) {
+            this.sigmaScratch[cnt++] = Math.sqrt(v) * invDest;
+          }
+        }
+        if (cnt >= 80) {
+          const sl = this.sigmaScratch.subarray(0, cnt);
+          sl.sort();
+          if (sl[cnt >>> 1] < LOST_TRACK_SIGMA_THRESHOLD) {
+            console.warn('[GLR] GPUCrop orientation/color mismatch detected; switching to Canvas crop.');
+            this.ortSession.disableZeroCopyVideo();
+            this.trackedRoi = null;
+            this.consecutiveLowConf = 0;
+          }
+        }
+      }
       if (this.consecutiveLowConf >= 5) {
         this.trackedRoi = null;
         this.consecutiveLowConf = 0;
