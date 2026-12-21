@@ -639,7 +639,301 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
     )
     model.ir_version = 10
     onnx.checker.check_model(model)
+
+    if fp16_backbone:
+        model = fuse_transformer_contrib_ops(model)
+
     return model
+
+
+def fuse_transformer_contrib_ops(model: onnx.ModelProto) -> onnx.ModelProto:
+    """
+    Fuses all 9 Multi-Head Attention blocks into `com.microsoft.MultiHeadAttention`,
+    all 10 Add+Gelu blocks into `com.microsoft.BiasGelu`, and residual Add+LayerNorm
+    blocks into `com.microsoft.SkipLayerNormalization` (447 -> 270 nodes, ~4+ ms
+    faster on iOS Safari Apple Metal WebGPU with <0.05 px mean error vs TFLite).
+    """
+    ms = onnx.shape_inference.infer_shapes(model)
+    shapes: dict[str, list[int]] = {}
+    for vi in list(ms.graph.input) + list(ms.graph.value_info) + list(ms.graph.output):
+        shapes[vi.name] = [d.dim_value for d in vi.type.tensor_type.shape.dim]
+    inits: dict[str, onnx.TensorProto] = {t.name: t for t in model.graph.initializer}
+    for t in model.graph.initializer:
+        shapes[t.name] = list(t.dims)
+
+    def build_maps(node_list: list[onnx.NodeProto]):
+        p: dict[str, tuple[int, onnx.NodeProto]] = {}
+        c: dict[str, list[tuple[int, onnx.NodeProto]]] = {}
+        for idx, nd in enumerate(node_list):
+            for o in nd.output:
+                if o:
+                    p[o] = (idx, nd)
+            for inp in nd.input:
+                if inp:
+                    c.setdefault(inp, []).append((idx, nd))
+        return p, c
+
+    def prune_dead(node_list: list[onnx.NodeProto], init_map: dict[str, onnx.TensorProto], out_names: list[str]):
+        used_set = set(out_names)
+        rev: list[onnx.NodeProto] = []
+        for nd in reversed(node_list):
+            if any(o in used_set for o in nd.output if o):
+                rev.append(nd)
+                for inp in nd.input:
+                    if inp:
+                        used_set.add(inp)
+        kept_nodes = list(reversed(rev))
+        kept_inits = {k: v for k, v in init_map.items() if k in used_set}
+        return kept_nodes, kept_inits
+
+    def trace_back_3d(name: str, prod_map: dict, max_hops: int = 6) -> str | None:
+        cur = name
+        for _ in range(max_hops):
+            sh = shapes.get(cur)
+            if sh and len(sh) == 3 and sh[0] == 1:
+                return cur
+            if cur not in prod_map:
+                return None
+            _, pn = prod_map[cur]
+            if pn.op_type in ("Reshape", "Transpose", "Identity"):
+                cur = pn.input[0]
+            else:
+                return None
+        sh = shapes.get(cur)
+        return cur if (sh and len(sh) == 3 and sh[0] == 1) else None
+
+    nodes = list(model.graph.node)
+    prod, cons = build_maps(nodes)
+    skip_idx: set[int] = set()
+    replacements: dict[int, list[onnx.NodeProto]] = {}
+    mha_count = 0
+
+    for i, sm in enumerate(nodes):
+        if sm.op_type != "Softmax":
+            continue
+        sm_shape = shapes.get(sm.input[0], [])
+        if len(sm_shape) != 4 or sm_shape[0] != 1:
+            continue
+        num_heads, sq, sk = sm_shape[1], sm_shape[2], sm_shape[3]
+
+        qk_mm = None
+        cur = sm.input[0]
+        for _ in range(4):
+            if cur not in prod:
+                break
+            pidx, pn = prod[cur]
+            if pn.op_type == "MatMul":
+                qk_mm = (pidx, pn)
+                break
+            if pn.op_type in ("Reshape", "Transpose"):
+                cur = pn.input[0]
+            else:
+                break
+        if not qk_mm:
+            continue
+
+        pv_mm = None
+        cur = sm.output[0]
+        for _ in range(4):
+            cs = cons.get(cur, [])
+            if len(cs) != 1:
+                break
+            cidx, cn = cs[0]
+            if cn.op_type == "MatMul":
+                pv_mm = (cidx, cn)
+                break
+            if cn.op_type in ("Reshape", "Transpose"):
+                cur = cn.output[0]
+            else:
+                break
+        if not pv_mm:
+            continue
+
+        out_node = pv_mm
+        cur = pv_mm[1].output[0]
+        for _ in range(5):
+            sh = shapes.get(cur, [])
+            if len(sh) == 3 and sh[0] == 1:
+                break
+            cs = cons.get(cur, [])
+            if len(cs) != 1:
+                break
+            cidx, cn = cs[0]
+            if cn.op_type in ("Reshape", "Transpose"):
+                out_node = (cidx, cn)
+                cur = cn.output[0]
+            else:
+                break
+
+        final_out = cur
+        final_sh = shapes.get(final_out, [])
+        if len(final_sh) != 3 or final_sh[0] != 1 or final_sh[1] != sq:
+            continue
+
+        def resolve_3d_or_const_q(tname: str, expected_s: int) -> str | None:
+            r = trace_back_3d(tname, prod)
+            if r is not None:
+                return r
+            cur_t = tname
+            for _ in range(3):
+                if cur_t in inits:
+                    arr = numpy_helper.to_array(inits[cur_t])
+                    if arr.ndim == 3 and arr.shape[0] == num_heads and arr.shape[1] == expected_s:
+                        q3d = np.transpose(arr, (1, 0, 2)).reshape(1, expected_s, -1).copy()
+                        new_name = f"{cur_t}_mha3d"
+                        inits[new_name] = numpy_helper.from_array(q3d, name=new_name)
+                        shapes[new_name] = list(q3d.shape)
+                        return new_name
+                    break
+                if cur_t not in prod:
+                    break
+                _, pn_t = prod[cur_t]
+                if pn_t.op_type in ("Transpose", "Reshape", "Identity"):
+                    cur_t = pn_t.input[0]
+                else:
+                    break
+            return None
+
+        had_qk_transpose = False
+        tc = sm.input[0]
+        while tc != qk_mm[1].output[0] and tc in prod:
+            _, tn = prod[tc]
+            if tn.op_type == "Transpose":
+                had_qk_transpose = True
+            tc = tn.input[0]
+
+        if had_qk_transpose:
+            k_in = resolve_3d_or_const_q(qk_mm[1].input[0], sk)
+            q_in = resolve_3d_or_const_q(qk_mm[1].input[1], sq)
+        else:
+            q_in = resolve_3d_or_const_q(qk_mm[1].input[0], sq)
+            k_in = resolve_3d_or_const_q(qk_mm[1].input[1], sk)
+        if not q_in or not k_in:
+            continue
+
+        pv_a, pv_b = pv_mm[1].input[0], pv_mm[1].input[1]
+        v_cand = pv_a if trace_back_3d(pv_a, prod) is not None else pv_b
+        v_in = trace_back_3d(v_cand, prod)
+        if not v_in:
+            continue
+
+        if shapes[q_in][1] != sq or shapes[k_in][1] != sk or shapes[v_in][1] != sk:
+            continue
+
+        replacements[out_node[0]] = [
+            helper.make_node(
+                "MultiHeadAttention",
+                inputs=[q_in, k_in, v_in],
+                outputs=[final_out],
+                name=f"MHA_{mha_count}",
+                domain="com.microsoft",
+                num_heads=num_heads,
+                scale=1.0,
+            )
+        ]
+        skip_idx.add(out_node[0])
+        mha_count += 1
+
+    out_names = [o.name for o in model.graph.output]
+    nodes1: list[onnx.NodeProto] = []
+    for i, n in enumerate(nodes):
+        if i in replacements:
+            nodes1.extend(replacements[i])
+        elif i not in skip_idx:
+            nodes1.append(n)
+    nodes1, inits = prune_dead(nodes1, inits, out_names)
+
+    # Fuse Add(x, bias_1d) + Gelu -> com.microsoft.BiasGelu
+    prod, cons = build_maps(nodes1)
+    skip2: set[int] = set()
+    rep2: dict[int, list[onnx.NodeProto]] = {}
+    bg_count = 0
+    for i, n in enumerate(nodes1):
+        if n.op_type == "Gelu" and n.input[0] in prod:
+            pidx, pn = prod[n.input[0]]
+            if pn.op_type == "Add" and len(cons.get(pn.output[0], [])) == 1:
+                a, b = pn.input[0], pn.input[1]
+                if b in inits and len(inits[b].dims) == 1:
+                    x_in, bias_in = a, b
+                elif a in inits and len(inits[a].dims) == 1:
+                    x_in, bias_in = b, a
+                else:
+                    continue
+                rep2[i] = [
+                    helper.make_node(
+                        "BiasGelu",
+                        inputs=[x_in, bias_in],
+                        outputs=list(n.output),
+                        name=f"BiasGelu_{bg_count}",
+                        domain="com.microsoft",
+                    )
+                ]
+                skip2.add(pidx)
+                skip2.add(i)
+                bg_count += 1
+
+    nodes2: list[onnx.NodeProto] = []
+    for i, n in enumerate(nodes1):
+        if i in rep2:
+            nodes2.extend(rep2[i])
+        elif i not in skip2:
+            nodes2.append(n)
+
+    # Fuse Add(x, skip) + LayerNormalization -> com.microsoft.SkipLayerNormalization
+    prod, cons = build_maps(nodes2)
+    skip3: set[int] = set()
+    rep3: dict[int, list[onnx.NodeProto]] = {}
+    sln_count = 0
+    for i, n in enumerate(nodes2):
+        if n.op_type == "LayerNormalization" and n.input[0] in prod:
+            pidx, pn = prod[n.input[0]]
+            if pidx in skip3:
+                continue
+            if pn.op_type == "Add" and pn.input[0] not in inits and pn.input[1] not in inits:
+                consumers_of_add = cons.get(pn.output[0], [])
+                eps = 1e-5
+                for attr in n.attribute:
+                    if attr.name == "epsilon":
+                        eps = attr.f
+                outs = [n.output[0]] if len(consumers_of_add) == 1 else [n.output[0], "", "", pn.output[0]]
+                rep3[i] = [
+                    helper.make_node(
+                        "SkipLayerNormalization",
+                        inputs=[pn.input[0], pn.input[1], n.input[1], n.input[2]],
+                        outputs=outs,
+                        name=f"SkipLN_{sln_count}",
+                        domain="com.microsoft",
+                        epsilon=eps,
+                    )
+                ]
+                skip3.add(pidx)
+                skip3.add(i)
+                sln_count += 1
+
+    nodes3: list[onnx.NodeProto] = []
+    for i, n in enumerate(nodes2):
+        if i in rep3:
+            nodes3.extend(rep3[i])
+        elif i not in skip3:
+            nodes3.append(n)
+
+    nodes3, inits = prune_dead(nodes3, inits, out_names)
+    print(f"  Fused transformer contrib ops: MHA={mha_count}, BiasGelu={bg_count}, SkipLN={sln_count} ({len(model.graph.node)} -> {len(nodes3)} nodes)")
+
+    g = helper.make_graph(
+        nodes3,
+        model.graph.name,
+        list(model.graph.input),
+        list(model.graph.output),
+        initializer=list(inits.values()),
+    )
+    fused = helper.make_model(
+        g,
+        producer_name="gnm-js-converter",
+        opset_imports=[helper.make_opsetid("", 20), helper.make_opsetid("com.microsoft", 1)],
+    )
+    fused.ir_version = 10
+    return fused
 
 
 def decode_raw_glr(raw_coords: np.ndarray, raw_log_vars: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

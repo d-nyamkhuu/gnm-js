@@ -240,15 +240,22 @@ export function extractRoiRgba(
     scratchCanvas.height = size;
   }
 
-  scratchCtx.fillStyle = '#000000';
-  scratchCtx.fillRect(0, 0, size, size);
-
   const sx0 = Math.max(0, roi.source.x);
   const sy0 = Math.max(0, roi.source.y);
   const sx1 = Math.min(srcWidth, roi.source.x + roi.source.width);
   const sy1 = Math.min(srcHeight, roi.source.y + roi.source.height);
   const sw = sx1 - sx0;
   const sh = sy1 - sy0;
+
+  const needsPad =
+    roi.source.x < 0 ||
+    roi.source.y < 0 ||
+    roi.source.x + roi.source.width > srcWidth ||
+    roi.source.y + roi.source.height > srcHeight;
+  if (needsPad) {
+    scratchCtx.fillStyle = '#000000';
+    scratchCtx.fillRect(0, 0, size, size);
+  }
 
   if (sw > 0 && sh > 0) {
     const dx = (sx0 - roi.source.x) * roi.scale;

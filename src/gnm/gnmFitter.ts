@@ -189,15 +189,17 @@ export class GnmLandmarkFitter {
       this.initialized = true;
     }
 
+    const warmTracking = !config.staticRefine && this.identityFrames > 3;
     const outerPasses = config.staticRefine ? 2 : 1;
     const tempWeight = config.staticRefine ? 0 : 0.2 + config.temporalSmoothness * 3.5;
     this.prevActiveExp.set(this.activeExp);
 
     for (let pass = 0; pass < outerPasses; pass++) {
       // Stage A: Rigid 6-DoF head pose on front-facing rigid upper-face anchors first
-      this.solveRigidPose(landmarks2d, f, cx, cy, this.model.meta.landmarkGroups.rigidAnchors, pass === 0 ? 6 : 3);
+      const rigidIters = warmTracking ? 3 : pass === 0 ? 6 : 3;
+      this.solveRigidPose(landmarks2d, f, cx, cy, this.model.meta.landmarkGroups.rigidAnchors, rigidIters);
       if (pass > 0 || this.identityFrames > 0) {
-        this.solveRigidPose(landmarks2d, f, cx, cy, this.model.faceLandmarks, 2);
+        this.solveRigidPose(landmarks2d, f, cx, cy, this.model.faceLandmarks, warmTracking ? 1 : 2);
       }
 
       // Stage B: Online or static identity calibration
@@ -209,11 +211,11 @@ export class GnmLandmarkFitter {
       }
 
       // Stage C: Regional block-diagonal Gauss-Newton PCA expression solve
-      this.solveRegionalExpressions(landmarks2d, f, cx, cy, tempWeight, 2);
+      this.solveRegionalExpressions(landmarks2d, f, cx, cy, tempWeight, warmTracking ? 1 : 2);
       this.rebuildShapedGeometry();
 
       // Fine rigid pose polish after expressions deform jaw/brows
-      this.solveRigidPose(landmarks2d, f, cx, cy, this.model.meta.landmarkGroups.rigidAnchors, 2);
+      this.solveRigidPose(landmarks2d, f, cx, cy, this.model.meta.landmarkGroups.rigidAnchors, warmTracking ? 1 : 2);
       this.solveRigidPose(landmarks2d, f, cx, cy, this.model.faceLandmarks, 1);
     }
 

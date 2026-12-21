@@ -1,4 +1,4 @@
-const MODEL_CACHE_NAME = 'gnm-js-models-v7';
+const MODEL_CACHE_NAME = 'gnm-js-models-v8';
 let cleanedOldCaches = false;
 
 export interface FetchProgress {
@@ -23,7 +23,12 @@ export async function fetchCachedBinary(
   url: string,
   onProgress?: (p: FetchProgress) => void
 ): Promise<Uint8Array> {
-  const canCache = typeof caches !== 'undefined';
+  const bypassLocalCache =
+    import.meta.env.DEV &&
+    typeof location !== 'undefined' &&
+    location.search.includes('remote=1') &&
+    url.startsWith('./models/');
+  const canCache = !bypassLocalCache && typeof caches !== 'undefined';
 
   if (canCache) {
     try {
@@ -48,7 +53,12 @@ export async function fetchCachedBinary(
     }
   }
 
-  const response = await fetch(url, { mode: 'cors', credentials: 'omit' });
+  const fetchUrl = bypassLocalCache ? `${url}${url.includes('?') ? '&' : '?'}cb=${Date.now()}` : url;
+  const response = await fetch(fetchUrl, {
+    mode: 'cors',
+    credentials: 'omit',
+    cache: bypassLocalCache ? 'no-store' : 'default',
+  });
   if (!response.ok) {
     throw new Error(`Failed to fetch model (${response.status} ${response.statusText}): ${url}`);
   }

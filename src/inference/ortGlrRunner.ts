@@ -228,6 +228,7 @@ export class OrtGlrSession {
             name: 'webgpu',
             preferredLayout: 'NHWC',
             enableMatmulFp32Accumulation: false,
+            validationMode: 'disabled',
             storageBufferCacheMode: 'simple',
             uniformBufferCacheMode: 'simple',
             defaultBufferCacheMode: 'simple',

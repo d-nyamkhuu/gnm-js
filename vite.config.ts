@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from 'vite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { remoteDevPlugin } from './scripts/remoteDevPlugin';
 
 /**
  * Copies required `onnxruntime-web` WASM/MJS binaries into `public/wasm/ort/`
@@ -42,15 +43,26 @@ function copyRuntimeWasmPlugin(): Plugin {
   };
 }
 
+const isRemoteDev = process.env.GNM_REMOTE_DEV === '1';
+
 export default defineConfig({
   base: './',
-  plugins: [copyRuntimeWasmPlugin()],
+  plugins: [copyRuntimeWasmPlugin(), remoteDevPlugin()],
   optimizeDeps: {
     exclude: ['onnxruntime-web'],
   },
   server: {
     host: true,
     port: 5173,
+    allowedHosts: isRemoteDev ? true : undefined,
+    hmr: isRemoteDev ? false : undefined,
+    headers: isRemoteDev
+      ? {
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Resource-Policy': 'same-origin',
+        }
+      : undefined,
   },
   build: {
     target: 'es2022',

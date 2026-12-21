@@ -102,16 +102,20 @@ export class OpenXRAvatarScene {
   private readonly targetWeights = new Float32Array(68);
   private smoothingLerp = 0.45;
   private rafId = 0;
+  private readonly isMobile: boolean;
+  private trackingActive = false;
+  private isOrbiting = false;
+  private lastRenderMs = 0;
 
   constructor(canvas: HTMLCanvasElement) {
+    this.isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: !this.isMobile,
       alpha: true,
       powerPreference: 'high-performance',
     });
-    const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.35 : 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -130,11 +134,21 @@ export class OpenXRAvatarScene {
     this.controls.minPolarAngle = Math.PI * 0.25;
     this.controls.maxPolarAngle = Math.PI * 0.72;
     this.controls.target.set(0, 1.48, 0);
+    this.controls.addEventListener('start', () => {
+      this.isOrbiting = true;
+    });
+    this.controls.addEventListener('end', () => {
+      this.isOrbiting = false;
+    });
 
     this.setupStudioLighting();
     this.resize();
     window.addEventListener('resize', this.resize);
     this.startRenderLoop();
+  }
+
+  setTrackingActive(active: boolean): void {
+    this.trackingActive = active;
   }
 
   private setupStudioLighting(): void {
@@ -367,8 +381,12 @@ export class OpenXRAvatarScene {
   }
 
   private startRenderLoop(): void {
-    const tick = () => {
+    const tick = (now: number) => {
       this.rafId = requestAnimationFrame(tick);
+      if (this.isMobile && this.trackingActive && !this.isOrbiting && now - this.lastRenderMs < 31) {
+        return;
+      }
+      this.lastRenderMs = now;
       const t = this.smoothingLerp;
 
       for (let i = 0; i < 68; i++) {

@@ -82,8 +82,12 @@ export class GlrPredictor {
     this.scratchCanvas = document.createElement('canvas');
     this.scratchCanvas.width = GLR_INPUT_SIZE;
     this.scratchCanvas.height = GLR_INPUT_SIZE;
-    const ctx = this.scratchCanvas.getContext('2d', { willReadFrequently: true });
+    const ctx = this.scratchCanvas.getContext('2d', {
+      alpha: false,
+      willReadFrequently: true,
+    });
     if (!ctx) throw new Error('Failed to create 2D canvas context for GLR ROI crop');
+    ctx.imageSmoothingQuality = 'low';
     this.scratchCtx = ctx;
 
     const win = window as unknown as { FaceDetector?: new (opts?: object) => NativeFaceDetector };

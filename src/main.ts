@@ -8,6 +8,7 @@ import { HF_MODEL_URLS, fetchCachedBinary } from './inference/modelCache';
 import { OpenXRExpressionMapper } from './inference/openxrMapper';
 import { LandmarkOverlayRenderer } from './ui/landmarkOverlay';
 import { OpenXRRigControls } from './ui/rigControls';
+import type { FrameMetricSample } from './dev/remoteAgent';
 
 type InputMode = 'none' | 'camera' | 'video' | 'image';
 
@@ -41,6 +42,7 @@ class GnmWebApp {
   // FPS tracking
   private frameTimes: number[] = [];
   private lastUiSync = 0;
+  private frameMetricsListener: ((sample: FrameMetricSample) => void) | null = null;
 
   // DOM elements
   private readonly videoEl = document.getElementById('source-video') as HTMLVideoElement;
@@ -414,6 +416,7 @@ class GnmWebApp {
     this.inferenceLoopToken++;
     this.inferenceActive = false;
     this.inputMode = 'none';
+    this.avatarScene.setTrackingActive(false);
 
     if (this.mediaStream) {
       for (const track of this.mediaStream.getTracks()) track.stop();
@@ -473,6 +476,7 @@ class GnmWebApp {
       this.btnCameraLabel.textContent = 'Stop Camera';
 
       this.resetTrackers();
+      this.avatarScene.setTrackingActive(true);
       this.startInferenceLoop();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Camera permission denied';
@@ -523,6 +527,7 @@ class GnmWebApp {
     }
 
     this.resetTrackers();
+    this.avatarScene.setTrackingActive(true);
     this.startInferenceLoop();
   }
 
@@ -564,34 +569,68 @@ class GnmWebApp {
     this.inferenceActive = true;
     let lastVideoTime = -1;
     let lastInferEnd = 0;
+    let videoFrameSeq = 0;
+    let lastProcessedSeq = -1;
+    let stepInFlight = false;
+
     const vidWithRvfc = this.videoEl as HTMLVideoElement & {
       requestVideoFrameCallback?: (cb: () => void) => number;
     };
     const hasRvfc = typeof vidWithRvfc.requestVideoFrameCallback === 'function';
 
-    const scheduleNext = () => {
+    const kick = () => {
+      if (!this.inferenceActive || token !== this.inferenceLoopToken || stepInFlight) return;
+      void step();
+    };
+
+    // Keep requestVideoFrameCallback continuously armed while video/camera is active
+    // so frames arriving DURING GPU inference are tracked immediately instead of
+    // missing the cadence and stalling an extra 40-60 ms waiting for the next frame.
+    if ((this.inputMode === 'camera' || this.inputMode === 'video') && hasRvfc) {
+      const onVideoFrame = () => {
+        if (!this.inferenceActive || token !== this.inferenceLoopToken) return;
+        videoFrameSeq++;
+        vidWithRvfc.requestVideoFrameCallback!(onVideoFrame);
+        kick();
+      };
+      vidWithRvfc.requestVideoFrameCallback!(onVideoFrame);
+    }
+
+    const scheduleFallback = () => {
       if (!this.inferenceActive || token !== this.inferenceLoopToken) return;
       if ((this.inputMode === 'camera' || this.inputMode === 'video') && hasRvfc) {
-        vidWithRvfc.requestVideoFrameCallback!(() => void step());
+        // If a newer frame already arrived while GPU was busy, process it on the
+        // next micro-turn (yield 0ms so Three.js / compositor can paint cleanly).
+        if (videoFrameSeq !== lastProcessedSeq) {
+          setTimeout(kick, 0);
+        }
+        // Otherwise stay idle until onVideoFrame wakes us cleanly at the next 30 Hz frame.
       } else {
-        requestAnimationFrame(() => void step());
+        requestAnimationFrame(kick);
       }
     };
 
     const step = async () => {
-      if (!this.inferenceActive || token !== this.inferenceLoopToken) return;
-
-      if (document.hidden) {
-        setTimeout(() => void step(), 250);
-        return;
-      }
-
-      if (!this.glr || !this.mapper || !this.fitter || this.switchingBackend) {
-        setTimeout(() => void step(), 120);
-        return;
-      }
+      if (!this.inferenceActive || token !== this.inferenceLoopToken || stepInFlight) return;
+      stepInFlight = true;
 
       try {
+        if (document.hidden) {
+          setTimeout(() => {
+            stepInFlight = false;
+            kick();
+          }, 250);
+          return;
+        }
+
+        if (!this.glr || !this.mapper || !this.fitter || this.switchingBackend) {
+          setTimeout(() => {
+            stepInFlight = false;
+            kick();
+          }, 120);
+          return;
+        }
+
         if (this.inputMode === 'image') {
           if (this.pendingImageFrame) {
             this.pendingImageFrame = false;
@@ -602,6 +641,7 @@ class GnmWebApp {
               true
             );
           }
+          stepInFlight = false;
           return;
         }
 
@@ -612,11 +652,13 @@ class GnmWebApp {
         ) {
           const curTime = this.videoEl.currentTime;
           const now = performance.now();
-          // requestVideoFrameCallback already fires strictly once per decoded video frame;
-          // only deduplicate via currentTime on the rAF fallback path!
-          const isNewFrame = hasRvfc || curTime !== lastVideoTime || now - lastInferEnd >= 33;
+          const seqAtStart = videoFrameSeq;
+          const isNewFrame = hasRvfc
+            ? seqAtStart !== lastProcessedSeq
+            : curTime !== lastVideoTime || now - lastInferEnd >= 33;
           if (isNewFrame) {
             lastVideoTime = curTime;
+            lastProcessedSeq = seqAtStart;
             await this.processSingleFrame(
               this.videoEl,
               this.videoEl.videoWidth,
@@ -638,10 +680,11 @@ class GnmWebApp {
         }
       }
 
-      scheduleNext();
+      stepInFlight = false;
+      scheduleFallback();
     };
 
-    scheduleNext();
+    kick();
   }
 
   private async processSingleFrame(
@@ -668,6 +711,15 @@ class GnmWebApp {
       this.diagSigma.textContent = Number.isFinite(glrPred.medianNormalizedSigma)
         ? `searching (${glrPred.medianNormalizedSigma.toFixed(3)})`
         : 'searching';
+      this.frameMetricsListener?.({
+        t: performance.now(),
+        glrMs: glrPred.inferenceMs,
+        fitMs: 0,
+        mapMs: 0,
+        totalMs,
+        sigma: glrPred.medianNormalizedSigma,
+        valid: false,
+      });
       return;
     }
 
@@ -716,6 +768,15 @@ class GnmWebApp {
     this.diagMapMs.textContent = `${mapped.mapMs.toFixed(2)} ms`;
     this.diagSigma.textContent = glrPred.medianNormalizedSigma.toFixed(4);
     this.diagStatus.textContent = this.glr.zeroCopyVideoActive ? 'Tracking (GPUNorm)' : 'Tracking';
+    this.frameMetricsListener?.({
+      t: performance.now(),
+      glrMs: glrPred.inferenceMs,
+      fitMs: fit.fitMs,
+      mapMs: mapped.mapMs,
+      totalMs,
+      sigma: glrPred.medianNormalizedSigma,
+      valid: true,
+    });
   }
 
   private updateFrameRate(totalMs: number, isStaticImage: boolean): void {
@@ -727,6 +788,117 @@ class GnmWebApp {
     this.fpsReadout.textContent = isStaticImage ? 'static' : `${this.frameTimes.length} fps`;
     this.latencyReadout.textContent = `${totalMs.toFixed(1)} ms`;
   }
+
+  isReady(): boolean {
+    return Boolean(this.glr && this.mapper && this.fitter && !this.switchingBackend);
+  }
+
+  getDiagnosticsSnapshot(): Record<string, unknown> {
+    return {
+      inputMode: this.inputMode,
+      fps: this.fpsReadout.textContent,
+      latency: this.latencyReadout.textContent,
+      glrBackend: this.diagGlr.textContent,
+      mapperBackend: this.diagMapper.textContent,
+      webgpuNote: this.diagWebGpuNote.textContent,
+      glrMs: this.diagGlrMs.textContent,
+      fitMs: this.diagFitMs.textContent,
+      mapMs: this.diagMapMs.textContent,
+      sigma: this.diagSigma.textContent,
+      status: this.diagStatus.textContent,
+      zeroCopyGpuNorm: this.glr?.zeroCopyVideoActive ?? false,
+      showLandmarks: this.showLandmarks,
+    };
+  }
+
+  async setDebugOptions(opts: {
+    showLandmarks?: boolean;
+    mirror?: boolean;
+    enablePostprocess?: boolean;
+    calibrateIdentity?: boolean;
+    forceWasm?: boolean;
+  }): Promise<void> {
+    if (typeof opts.showLandmarks === 'boolean') {
+      this.showLandmarks = opts.showLandmarks;
+      const el = document.getElementById('chk-landmarks') as HTMLInputElement | null;
+      if (el) el.checked = opts.showLandmarks;
+      if (!opts.showLandmarks) this.overlay?.clear();
+    }
+    if (typeof opts.mirror === 'boolean') {
+      this.mirror = opts.mirror;
+      this.chkMirror.checked = opts.mirror;
+      this.updateMirrorClasses();
+    }
+    if (typeof opts.enablePostprocess === 'boolean') {
+      this.enablePostprocess = opts.enablePostprocess;
+    }
+    if (typeof opts.calibrateIdentity === 'boolean') {
+      this.calibrateIdentity = opts.calibrateIdentity;
+    }
+    if (typeof opts.forceWasm === 'boolean') {
+      this.chkForceWasm.checked = opts.forceWasm;
+      await this.switchGlrBackend(!opts.forceWasm);
+    }
+  }
+
+  async runFullPipelineBench(durationSec = 10, warmupFrames = 5): Promise<{
+    frames: number;
+    elapsedSec: number;
+    effectiveFps: number;
+  }> {
+    this.stopCurrentInput();
+    await new Promise<void>((resolve, reject) => {
+      this.imageEl.onload = () => resolve();
+      this.imageEl.onerror = () => reject(new Error('Failed to load ./samples/image_01.jpg'));
+      this.imageEl.src = './samples/image_01.jpg';
+    });
+    this.videoEl.classList.add('hidden');
+    this.imageEl.classList.remove('hidden');
+    this.pipStatus.classList.add('hidden');
+    this.resetTrackers();
+    this.avatarScene.setTrackingActive(true);
+
+    const w = this.imageEl.naturalWidth;
+    const h = this.imageEl.naturalHeight;
+    for (let i = 0; i < warmupFrames; i++) {
+      await this.processSingleFrame(this.imageEl, w, h, false);
+    }
+
+    const start = performance.now();
+    const endAt = start + durationSec * 1000;
+    let frames = 0;
+    while (performance.now() < endAt) {
+      await this.processSingleFrame(this.imageEl, w, h, false);
+      frames++;
+    }
+    const elapsedSec = (performance.now() - start) / 1000;
+    this.avatarScene.setTrackingActive(false);
+    return {
+      frames,
+      elapsedSec: Number(elapsedSec.toFixed(2)),
+      effectiveFps: Number((frames / Math.max(0.1, elapsedSec)).toFixed(2)),
+    };
+  }
+
+  async disposeGlr(): Promise<void> {
+    this.stopCurrentInput();
+    const old = this.glr;
+    this.glr = null;
+    await old?.dispose();
+  }
+
+  setFrameMetricsListener(cb: ((sample: FrameMetricSample) => void) | null): void {
+    this.frameMetricsListener = cb;
+  }
 }
 
-new GnmWebApp();
+if (import.meta.env.DEV && new URLSearchParams(window.location.search).get('remote') === '1') {
+  const benchOnly = new URLSearchParams(window.location.search).get('benchonly') === '1';
+  void import('./dev/remoteAgent').then(async (mod) => {
+    await mod.initRemotePreBootstrap();
+    const app = benchOnly ? null : new GnmWebApp();
+    mod.attachRemoteDebugAgent(app);
+  });
+} else {
+  new GnmWebApp();
+}
