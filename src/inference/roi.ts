@@ -222,3 +222,42 @@ export function extractRoiNormalizedNchw(
     outNchw[plane2 + p] = rgba[s + 2] * INV_255_B + BIAS_B;
   }
 }
+
+/**
+ * Draws the cropped upright ROI into `scratchCanvas` and returns the raw 800 KB
+ * RGBA `Uint8ClampedArray` for direct GPU unpacking (zero JS pixel loop).
+ */
+export function extractRoiRgba(
+  source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
+  srcWidth: number,
+  srcHeight: number,
+  roi: CropRoi,
+  scratchCanvas: HTMLCanvasElement,
+  scratchCtx: CanvasRenderingContext2D
+): Uint8ClampedArray {
+  const size = roi.destSize;
+  if (scratchCanvas.width !== size || scratchCanvas.height !== size) {
+    scratchCanvas.width = size;
+    scratchCanvas.height = size;
+  }
+
+  scratchCtx.fillStyle = '#000000';
+  scratchCtx.fillRect(0, 0, size, size);
+
+  const sx0 = Math.max(0, roi.source.x);
+  const sy0 = Math.max(0, roi.source.y);
+  const sx1 = Math.min(srcWidth, roi.source.x + roi.source.width);
+  const sy1 = Math.min(srcHeight, roi.source.y + roi.source.height);
+  const sw = sx1 - sx0;
+  const sh = sy1 - sy0;
+
+  if (sw > 0 && sh > 0) {
+    const dx = (sx0 - roi.source.x) * roi.scale;
+    const dy = (sy0 - roi.source.y) * roi.scale;
+    const dw = sw * roi.scale;
+    const dh = sh * roi.scale;
+    scratchCtx.drawImage(source, sx0, sy0, sw, sh, dx, dy, dw, dh);
+  }
+
+  return scratchCtx.getImageData(0, 0, size, size).data;
+}

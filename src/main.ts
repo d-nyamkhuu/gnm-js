@@ -199,7 +199,7 @@ class GnmWebApp {
       this.diagStatus.textContent = reason ?? 'Recompiling GLR…';
       const old = this.glr;
       this.glr = null;
-      old?.dispose();
+      await old?.dispose();
 
       const [glrBytes, validationImg] = await Promise.all([
         fetchCachedBinary(HF_MODEL_URLS.glrOnnxFp16),
@@ -715,7 +715,7 @@ class GnmWebApp {
     this.diagFitMs.textContent = `${fit.fitMs.toFixed(2)} ms`;
     this.diagMapMs.textContent = `${mapped.mapMs.toFixed(2)} ms`;
     this.diagSigma.textContent = glrPred.medianNormalizedSigma.toFixed(4);
-    this.diagStatus.textContent = this.glr.zeroCopyVideoActive ? 'Tracking (GPUCrop)' : 'Tracking';
+    this.diagStatus.textContent = this.glr.zeroCopyVideoActive ? 'Tracking (GPUNorm)' : 'Tracking';
   }
 
   private updateFrameRate(totalMs: number, isStaticImage: boolean): void {

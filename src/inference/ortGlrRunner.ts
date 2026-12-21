@@ -1,6 +1,5 @@
 import * as ort from 'onnxruntime-web/webgpu';
-import { GpuVideoCropper } from './gpuVideoCrop';
-import { CropRoi } from './roi';
+import { GpuRgbaNormalizer } from './gpuVideoCrop';
 
 export type ActiveAccelerator = 'webgpu' | 'wasm';
 
@@ -88,9 +87,6 @@ export async function initOrtRuntime(preferWebGpu = true): Promise<OrtGlrCapabil
 /**
  * Decodes GLR v4 raw warped coordinates (`t_880`) and raw log-variances (`t_879`)
  * into ROI pixel coordinates `[0..447]` and pixel^2 variances.
- * Moving these 12 lightweight elementwise ops out of ONNX into 0.01ms TS removes
- * `Sign`, `LessOrEqual`, `Where`, `Abs`, `Min`, `Exp` so 100% of the ONNX graph
- * runs natively on WebGPU with Graph Capture enabled.
  */
 function decodeGlrRawOutputs(
   rawCoords: Float32Array,
@@ -110,7 +106,7 @@ function decodeGlrRawOutputs(
       const sgn = x > 0 ? 1.0 : x < 0 ? -1.0 : 0.0;
       unwarp = sgn / (2.0 - clamped);
     }
-    outCoords[i] = (unwarp + 1.0) * 223.5; // (unwarp + 1) * 0.5 * 447.0
+    outCoords[i] = (unwarp + 1.0) * 223.5;
   }
   for (let i = 0; i < GLR_LANDMARKS; i++) {
     outVars[i] = Math.exp(rawLogVars[i]) * 50176.0;
@@ -122,9 +118,8 @@ export class OrtGlrSession {
   readonly provider: ActiveAccelerator;
   readonly graphCaptureEnabled: boolean;
   private readonly gpuDevice: GPUDevice | null;
-  private readonly videoCropper: GpuVideoCropper | null;
+  private readonly rgbaNormalizer: GpuRgbaNormalizer | null;
 
-  // Static pre-allocated GPU buffers (reused across every frame -> zero GC / zero VRAM growth)
   private readonly inputGpuBuf: GPUBuffer | null;
   private readonly outCoordsGpuBuf: GPUBuffer | null;
   private readonly outVarsGpuBuf: GPUBuffer | null;
@@ -136,7 +131,7 @@ export class OrtGlrSession {
 
   private readonly outCoords = new Float32Array(GLR_LANDMARKS * 2);
   private readonly outVars = new Float32Array(GLR_LANDMARKS);
-  private usedZeroCopyCrop = false;
+  private usedGpuNorm = false;
 
   private constructor(
     session: ort.InferenceSession,
@@ -150,15 +145,14 @@ export class OrtGlrSession {
     this.gpuDevice = gpuDevice;
 
     if (provider === 'webgpu' && gpuDevice) {
-      let cropper: GpuVideoCropper | null = null;
+      let norm: GpuRgbaNormalizer | null = null;
       try {
-        cropper = new GpuVideoCropper(gpuDevice);
+        norm = new GpuRgbaNormalizer(gpuDevice);
       } catch (err) {
-        console.warn('[GLR] GpuVideoCropper init failed, falling back to CPU crop:', err);
+        console.warn('[GLR] GpuRgbaNormalizer init failed, falling back to CPU norm:', err);
       }
-      this.videoCropper = cropper;
+      this.rgbaNormalizer = norm;
 
-      // Static input GPUBuffer for zero-copy video crop AND graph capture
       this.inputGpuBuf = gpuDevice.createBuffer({
         size: GLR_INPUT_LEN * 4,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
@@ -202,7 +196,7 @@ export class OrtGlrSession {
         this.outVarsGpuTensor = null;
       }
     } else {
-      this.videoCropper = null;
+      this.rgbaNormalizer = null;
       this.inputGpuBuf = null;
       this.outCoordsGpuBuf = null;
       this.outVarsGpuBuf = null;
@@ -214,15 +208,8 @@ export class OrtGlrSession {
     }
   }
 
-  private zeroCopyDisabled = false;
-
-  get zeroCopyVideoActive(): boolean {
-    return this.usedZeroCopyCrop && !this.zeroCopyDisabled;
-  }
-
-  disableZeroCopyVideo(): void {
-    this.zeroCopyDisabled = true;
-    this.usedZeroCopyCrop = false;
+  get gpuNormActive(): boolean {
+    return this.usedGpuNorm;
   }
 
   static async create(
@@ -232,14 +219,17 @@ export class OrtGlrSession {
   ): Promise<OrtGlrSession> {
     await initOrtRuntime(provider === 'webgpu');
 
+    // CRITICAL FOR iOS SAFARI STABILITY:
+    // `'simple'` buffer caching prevents WebKit GPU Process memory growth that
+    // causes Jetsam crashes after 20-40s under `'bucket'` mode.
     const ep: ort.InferenceSession.ExecutionProviderConfig =
       provider === 'webgpu'
         ? ({
             name: 'webgpu',
             preferredLayout: 'NCHW',
-            storageBufferCacheMode: 'bucket',
+            storageBufferCacheMode: 'simple',
             uniformBufferCacheMode: 'simple',
-            defaultBufferCacheMode: 'bucket',
+            defaultBufferCacheMode: 'simple',
           } as ort.InferenceSession.ExecutionProviderConfig)
         : 'wasm';
 
@@ -270,22 +260,15 @@ export class OrtGlrSession {
   }
 
   /**
-   * Attempts zero-copy GPU crop from an HTMLVideoElement directly into `inputGpuBuf`,
-   * then runs inference. Returns `null` if zero-copy GPU crop is unavailable so
-   * caller can fall back cleanly to `runNchw()`.
+   * Uploads 800 KB upright RGBA pixels directly into a static GPU buffer,
+   * normalizes to NCHW float32 on-GPU (zero JS pixel loop, zero IOSurface leak),
+   * and executes GLR inference. Returns `null` if WebGPU normalizer is unavailable.
    */
-  async runVideoZeroCopy(
-    video: HTMLVideoElement,
-    srcWidth: number,
-    srcHeight: number,
-    roi: CropRoi
-  ): Promise<{ coords: Float32Array; vars: Float32Array } | null> {
-    if (this.zeroCopyDisabled || !this.videoCropper || !this.inputGpuBuf || !this.inputGpuTensor) {
-      return null;
-    }
-    const ok = this.videoCropper.cropVideoToBuffer(video, srcWidth, srcHeight, roi, this.inputGpuBuf);
+  async runRgbaGpu(rgba: Uint8ClampedArray): Promise<{ coords: Float32Array; vars: Float32Array } | null> {
+    if (!this.rgbaNormalizer || !this.inputGpuBuf || !this.inputGpuTensor) return null;
+    const ok = this.rgbaNormalizer.uploadAndNormalize(rgba, this.inputGpuBuf);
     if (!ok) return null;
-    this.usedZeroCopyCrop = true;
+    this.usedGpuNorm = true;
     return this.executeOnGpuInput();
   }
 
@@ -341,7 +324,6 @@ export class OrtGlrSession {
         }
       );
 
-      // Copy only 8.7 KB of output floats into reusable MAP_READ staging buffers
       const enc = this.gpuDevice.createCommandEncoder();
       enc.copyBufferToBuffer(this.outCoordsGpuBuf, 0, this.readCoordsBuf, 0, COORDS_BYTES);
       enc.copyBufferToBuffer(this.outVarsGpuBuf, 0, this.readVarsBuf, 0, VARS_BYTES);
@@ -362,7 +344,6 @@ export class OrtGlrSession {
       return { coords: this.outCoords, vars: this.outVars };
     }
 
-    // Standard WebGPU (without Graph Capture, still using static GPU input buffer!)
     let results: ort.InferenceSession.OnnxValueMapType | null = null;
     try {
       results = await this.session.run({ image_nchw: this.inputGpuTensor! });
@@ -384,13 +365,13 @@ export class OrtGlrSession {
     }
   }
 
-  dispose(): void {
-    this.videoCropper?.dispose();
+  async dispose(): Promise<void> {
+    this.rgbaNormalizer?.dispose();
     this.inputGpuBuf?.destroy();
     this.outCoordsGpuBuf?.destroy();
     this.outVarsGpuBuf?.destroy();
     this.readCoordsBuf?.destroy();
     this.readVarsBuf?.destroy();
-    void this.session.release();
+    await this.session.release();
   }
 }
