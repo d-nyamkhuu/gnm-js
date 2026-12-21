@@ -13,7 +13,7 @@ const RGBA_BYTES = PLANE_SIZE * 4; // 802,816 bytes (~784 KB)
  * While still eliminating the 200,704-pixel JS float loop and cutting CPU->GPU
  * upload bandwidth by 3x (800 KB vs 2.4 MB).
  */
-const RGBA_TO_NCHW_WGSL = /* wgsl */ `
+const RGBA_TO_NHWC_WGSL = /* wgsl */ `
 @group(0) @binding(0) var<storage, read> rgbaBuf: array<u32>;
 @group(0) @binding(1) var<storage, read_write> outBuf: array<f32>;
 
@@ -24,12 +24,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
   let p = rgbaBuf[idx];
-  let r = f32(p & 255u) * (4.3668122 / 255.0) - (0.485 * 4.3668122);
-  let g = f32((p >> 8u) & 255u) * (4.4642854 / 255.0) - (0.456 * 4.4642854);
-  let b = f32((p >> 16u) & 255u) * (4.4444447 / 255.0) - (0.406 * 4.4444447);
-  outBuf[idx] = r;
-  outBuf[${PLANE_SIZE}u + idx] = g;
-  outBuf[${PLANE_SIZE * 2}u + idx] = b;
+  let base = idx * 3u;
+  outBuf[base] = f32(p & 255u) * (4.3668122 / 255.0) - (0.485 * 4.3668122);
+  outBuf[base + 1u] = f32((p >> 8u) & 255u) * (4.4642854 / 255.0) - (0.456 * 4.4642854);
+  outBuf[base + 2u] = f32((p >> 16u) & 255u) * (4.4444447 / 255.0) - (0.406 * 4.4444447);
 }
 `;
 
@@ -44,7 +42,7 @@ export class GpuRgbaNormalizer {
 
   constructor(device: GPUDevice) {
     this.device = device;
-    const module = device.createShaderModule({ code: RGBA_TO_NCHW_WGSL });
+    const module = device.createShaderModule({ code: RGBA_TO_NHWC_WGSL });
     this.pipeline = device.createComputePipeline({
       layout: 'auto',
       compute: { module, entryPoint: 'main' },

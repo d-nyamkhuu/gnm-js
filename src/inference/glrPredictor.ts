@@ -4,7 +4,7 @@ import {
   buildInitialCenteredRoi,
   buildRoiFromLandmarks,
   buildSquareRoiFromBox,
-  extractRoiNormalizedNchw,
+  extractRoiNormalizedNhwc,
   extractRoiRgba,
   mapRoiToImageCoords,
 } from './roi';
@@ -121,8 +121,8 @@ export class GlrPredictor {
       attempts.push({
         provider: 'webgpu',
         graphCapture: false,
-        label: caps.shaderF16 ? 'ORT WebGPU FP16' : 'ORT WebGPU',
-        shortLabel: caps.shaderF16 ? 'WebGPU FP16' : 'WebGPU',
+        label: caps.shaderF16 ? 'ORT WebGPU FP16 NHWC' : 'ORT WebGPU NHWC',
+        shortLabel: caps.shaderF16 ? 'WebGPU NHWC' : 'WebGPU',
       });
     } else if (preferWebGpu) {
       notes.push('WebGPU unavailable');
@@ -184,7 +184,7 @@ export class GlrPredictor {
         validationImage.naturalHeight,
         GLR_INPUT_SIZE
       );
-      extractRoiNormalizedNchw(
+      extractRoiNormalizedNhwc(
         validationImage,
         validationImage.naturalWidth,
         validationImage.naturalHeight,
@@ -201,7 +201,7 @@ export class GlrPredictor {
     let coords!: Float32Array;
     let vars!: Float32Array;
     for (let p = 0; p < passes; p++) {
-      const res = await this.ortSession.runNchw(this.inputNchw);
+      const res = await this.ortSession.runNhwc(this.inputNchw);
       coords = res.coords;
       vars = res.vars;
     }
@@ -386,7 +386,7 @@ export class GlrPredictor {
     }
 
     if (!rawResult) {
-      extractRoiNormalizedNchw(
+      extractRoiNormalizedNhwc(
         source,
         srcWidth,
         srcHeight,
@@ -395,7 +395,7 @@ export class GlrPredictor {
         this.scratchCtx,
         this.inputNchw
       );
-      rawResult = await this.ortSession.runNchw(this.inputNchw);
+      rawResult = await this.ortSession.runNhwc(this.inputNchw);
     }
 
     const { coords: rawCoords, vars: rawVars } = rawResult;

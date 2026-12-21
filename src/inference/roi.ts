@@ -177,17 +177,17 @@ const BIAS_G = -0.4560000002384186 * 4.464285373687744;
 const BIAS_B = -0.4059999883174896 * 4.44444465637207;
 
 /**
- * Extracts a cropped ROI directly into an ImageNet-normalized NCHW `Float32Array`
- * (`[1, 3, destSize, destSize]`) in a single pass.
+ * Extracts a cropped ROI directly into an ImageNet-normalized NHWC `Float32Array`
+ * (`[1, destSize, destSize, 3]`) in a single pass.
  */
-export function extractRoiNormalizedNchw(
+export function extractRoiNormalizedNhwc(
   source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
   srcWidth: number,
   srcHeight: number,
   roi: CropRoi,
   scratchCanvas: HTMLCanvasElement,
   scratchCtx: CanvasRenderingContext2D,
-  outNchw: Float32Array
+  outNhwc: Float32Array
 ): void {
   const size = roi.destSize;
   if (scratchCanvas.width !== size || scratchCanvas.height !== size) {
@@ -215,11 +215,10 @@ export function extractRoiNormalizedNchw(
 
   const rgba = scratchCtx.getImageData(0, 0, size, size).data;
   const plane = size * size;
-  const plane2 = plane * 2;
-  for (let p = 0, s = 0; p < plane; p++, s += 4) {
-    outNchw[p] = rgba[s] * INV_255_R + BIAS_R;
-    outNchw[plane + p] = rgba[s + 1] * INV_255_G + BIAS_G;
-    outNchw[plane2 + p] = rgba[s + 2] * INV_255_B + BIAS_B;
+  for (let p = 0, s = 0, d = 0; p < plane; p++, s += 4, d += 3) {
+    outNhwc[d] = rgba[s] * INV_255_R + BIAS_R;
+    outNhwc[d + 1] = rgba[s + 1] * INV_255_G + BIAS_G;
+    outNhwc[d + 2] = rgba[s + 2] * INV_255_B + BIAS_B;
   }
 }
 

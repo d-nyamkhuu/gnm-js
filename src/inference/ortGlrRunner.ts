@@ -159,7 +159,7 @@ export class OrtGlrSession {
       });
       this.inputGpuTensor = ort.Tensor.fromGpuBuffer(this.inputGpuBuf, {
         dataType: 'float32',
-        dims: [1, 3, GLR_SIZE, GLR_SIZE],
+        dims: [1, GLR_SIZE, GLR_SIZE, 3],
       });
 
       if (graphCaptureEnabled) {
@@ -219,14 +219,15 @@ export class OrtGlrSession {
   ): Promise<OrtGlrSession> {
     await initOrtRuntime(provider === 'webgpu');
 
-    // CRITICAL FOR iOS SAFARI STABILITY:
-    // `'simple'` buffer caching prevents WebKit GPU Process memory growth that
-    // causes Jetsam crashes after 20-40s under `'bucket'` mode.
+    // `preferredLayout: 'NHWC'` unlocks ORT WebGPU's `NhwcFusedConv` + `conv2d_mm`
+    // tiled vec4 FP16 shaders for the 49-conv MobileNet stem (61% of total FLOPs!),
+    // while `'simple'` buffer caching prevents iOS Safari Jetsam memory growth.
     const ep: ort.InferenceSession.ExecutionProviderConfig =
       provider === 'webgpu'
         ? ({
             name: 'webgpu',
-            preferredLayout: 'NCHW',
+            preferredLayout: 'NHWC',
+            enableMatmulFp32Accumulation: false,
             storageBufferCacheMode: 'simple',
             uniformBufferCacheMode: 'simple',
             defaultBufferCacheMode: 'simple',
@@ -261,7 +262,7 @@ export class OrtGlrSession {
 
   /**
    * Uploads 800 KB upright RGBA pixels directly into a static GPU buffer,
-   * normalizes to NCHW float32 on-GPU (zero JS pixel loop, zero IOSurface leak),
+   * normalizes to NHWC float32 on-GPU (zero JS pixel loop, zero IOSurface leak),
    * and executes GLR inference. Returns `null` if WebGPU normalizer is unavailable.
    */
   async runRgbaGpu(rgba: Uint8ClampedArray): Promise<{ coords: Float32Array; vars: Float32Array } | null> {
@@ -273,18 +274,18 @@ export class OrtGlrSession {
   }
 
   /**
-   * Runs inference from a CPU ImageNet-normalized NCHW Float32Array `[1, 3, 448, 448]`.
+   * Runs inference from a CPU ImageNet-normalized NHWC Float32Array `[1, 448, 448, 3]`.
    */
-  async runNchw(nchw: Float32Array): Promise<{ coords: Float32Array; vars: Float32Array }> {
+  async runNhwc(nhwc: Float32Array): Promise<{ coords: Float32Array; vars: Float32Array }> {
     if (this.provider === 'webgpu' && this.gpuDevice && this.inputGpuBuf && this.inputGpuTensor) {
-      this.gpuDevice.queue.writeBuffer(this.inputGpuBuf, 0, nchw.buffer, nchw.byteOffset, nchw.byteLength);
+      this.gpuDevice.queue.writeBuffer(this.inputGpuBuf, 0, nhwc.buffer, nhwc.byteOffset, nhwc.byteLength);
       return this.executeOnGpuInput();
     }
 
-    const inputTensor = new ort.Tensor('float32', nchw, [1, 3, GLR_SIZE, GLR_SIZE]);
+    const inputTensor = new ort.Tensor('float32', nhwc, [1, GLR_SIZE, GLR_SIZE, 3]);
     let results: ort.InferenceSession.OnnxValueMapType | null = null;
     try {
-      results = await this.session.run({ image_nchw: inputTensor });
+      results = await this.session.run({ image_nhwc: inputTensor });
       const coordTensor = results.raw_coords;
       const varTensor = results.raw_log_vars;
       if (!coordTensor || !varTensor) {
@@ -317,7 +318,7 @@ export class OrtGlrSession {
       this.readVarsBuf
     ) {
       await this.session.run(
-        { image_nchw: this.inputGpuTensor },
+        { image_nhwc: this.inputGpuTensor },
         {
           raw_coords: this.outCoordsGpuTensor,
           raw_log_vars: this.outVarsGpuTensor,
@@ -346,7 +347,7 @@ export class OrtGlrSession {
 
     let results: ort.InferenceSession.OnnxValueMapType | null = null;
     try {
-      results = await this.session.run({ image_nchw: this.inputGpuTensor! });
+      results = await this.session.run({ image_nhwc: this.inputGpuTensor! });
       const coordTensor = results.raw_coords;
       const varTensor = results.raw_log_vars;
       if (!coordTensor || !varTensor) {

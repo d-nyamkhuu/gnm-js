@@ -167,20 +167,19 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
         else:
             tensor_names[ti] = f"t_{ti}"
 
-    # Graph input is already ImageNet-normalized NCHW float32 [1, 3, 448, 448],
-    # feeding directly into Op 4 (first Conv2D) with zero NHWC->NCHW transpose or norm overhead.
-    # For FP16 backbone, cast [1, 3, 448, 448] once to FP16 right before Conv 0.
+    # Graph input is ImageNet-normalized NHWC float32 [1, 448, 448, 3].
+    # Standard ONNX Conv + Relu lets ORT WebGPU (`preferredLayout: 'NHWC'`)
+    # automatically cancel the input transpose and fuse all 33 Conv+Relu layers
+    # into `NhwcFusedConv` (`Conv<true, true>` -> conv2d_mm tiled FP16 vec4 shaders!).
     nchw_cache: dict[str, str] = {}
     nhwc_cache: dict[str, str] = {}
     tensor_is_fp16: set[str] = set()
 
     if fp16_backbone:
-        nodes.append(helper.make_node("Cast", ["image_nchw"], ["image_nchw_f16"], to=TensorProto.FLOAT16))
-        tensor_is_fp16.add("image_nchw_f16")
-        nchw_cache["t_321"] = "image_nchw_f16"
+        nodes.append(helper.make_node("Cast", ["image_nhwc"], ["t_321"], to=TensorProto.FLOAT16))
         tensor_is_fp16.add("t_321")
     else:
-        nchw_cache["t_321"] = "image_nchw"
+        nodes.append(helper.make_node("Identity", ["image_nhwc"], ["t_321"]))
 
     def ensure_const_init(ti: int, cast_fp16: bool = False) -> str:
         arr = const_arrays[ti]
@@ -241,20 +240,10 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
         else:
             raise NotImplementedError(f"Unsupported activation code {act}")
 
-    # Ops 562..564 are the final linear coordinate/log-variance heads (kept FP32).
-    # Ops 565..576 (Abs/Min/Sign/LessOrEqual/Where/Exp) run in 0.01ms TypeScript on CPU
-    # so 100% of the ONNX graph consists of pure GPU-native ops for WebGPU Graph Capture!
     FP32_HEAD_START_OP = 562
     TAIL_STOP_OP = 565
 
-    # Pre-detect ALL 19 LayerNorm blocks in glr_head_small:
-    # - Pattern A (10 ops): private centered-variance LayerNorm -> 1 LayerNormalization
-    # - Pattern B (13 ops): private E[x^2]-E[x]^2 LayerNorm -> 1 LayerNormalization
-    # - Pattern C (10-op shared norm prefix): MUL(x,x), MEAN(x), MEAN(x2), MUL(m,m), SUB_RELU,
-    #   RESHAPE, SUB(x,m)->diff, ADD(v,eps), RESHAPE, RSQRT->inv_std, followed anywhere later by
-    #   3-op affine blocks: MUL(inv_std, gamma)->t1, MUL(diff, t1)->t2, ADD(t2, beta)->out!
-    #   We emit ONE LayerNormalization(x, ones, zeros)->norm_x, and replace each 3-op affine block
-    #   with LayerNormalization(x, gamma, beta) — eliminating ALL ReduceMean/Sqrt/Reciprocal ops!
+    # Pre-detect ALL 19 LayerNorm blocks (15 private + 4 shared prefixes -> 25 LayerNormalization ops)
     ops_list = reader.ops
     consumers: dict[int, set[int]] = {}
     for oi, op in enumerate(ops_list):
@@ -274,7 +263,6 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
 
     ln_starts: dict[int, tuple[int, float, int, int, int]] = {}
     ln_skip: set[int] = set()
-    # Map (diff_ti, inv_std_ti) -> (x_ti, eps_val) for shared LayerNorm blocks
     shared_ln_norm: dict[tuple[int, int], tuple[int, float]] = {}
 
     i = 4
@@ -321,7 +309,6 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
                         i += 13
                         continue
                     else:
-                        # Shared (diff, inv_std) prefix! Skip the 10-op prefix and fuse ALL 3-op affine consumers!
                         diff_ti = reader.ivec(ops_list[i + 6], 2)[0]
                         inv_std_ti = reader.ivec(ops_list[i + 9], 2)[0]
                         shared_ln_norm[(diff_ti, inv_std_ti)] = (ins0[0], eps_val)
@@ -331,7 +318,6 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
                         continue
         i += 1
 
-    # Find every 3-op affine consumer of a shared (diff_ti, inv_std_ti) and fuse into LayerNormalization
     for j in range(4, TAIL_STOP_OP - 2):
         if j in ln_skip or j in ln_starts:
             continue
@@ -431,7 +417,7 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
                     apply_fused_act(mid, out_name, act, out_fp16)
             continue
 
-        if code == 3:  # CONV_2D (emit com.microsoft.FusedConv when activation == Relu)
+        if code == 3:  # Standard ONNX Conv + Relu (auto-transformed to NhwcFusedConv on WebGPU!)
             pad_mode = reader.buf[reader.foff(opt, 0)] if reader.foff(opt, 0) else 0
             sw = reader.i32(reader.foff(opt, 1)) if reader.foff(opt, 1) else 1
             sh = reader.i32(reader.foff(opt, 2)) if reader.foff(opt, 2) else 1
@@ -460,42 +446,27 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
             pads = calc_same_pads(in_h, in_w, kh, kw, sh, sw) if pad_mode == 0 else [0, 0, 0, 0]
 
             conv_out = next_name("conv_nchw")
-            if act == ACT_RELU:
-                nodes.append(
-                    helper.make_node(
-                        "FusedConv",
-                        conv_ins,
-                        [conv_out],
-                        domain="com.microsoft",
-                        kernel_shape=[kh, kw],
-                        strides=[sh, sw],
-                        dilations=[dh, dw],
-                        pads=pads,
-                        activation="Relu",
-                    )
+            nodes.append(
+                helper.make_node(
+                    "Conv",
+                    conv_ins,
+                    [conv_out],
+                    kernel_shape=[kh, kw],
+                    strides=[sh, sw],
+                    dilations=[dh, dw],
+                    pads=pads,
                 )
-            else:
-                nodes.append(
-                    helper.make_node(
-                        "Conv",
-                        conv_ins,
-                        [conv_out],
-                        kernel_shape=[kh, kw],
-                        strides=[sh, sw],
-                        dilations=[dh, dw],
-                        pads=pads,
-                    )
-                )
-                if act != ACT_NONE:
-                    act_out = next_name("conv_act")
-                    apply_fused_act(conv_out, act_out, act, out_fp16)
-                    conv_out = act_out
+            )
             if out_fp16:
                 tensor_is_fp16.add(conv_out)
+            if act != ACT_NONE:
+                act_out = next_name("conv_act")
+                apply_fused_act(conv_out, act_out, act, out_fp16)
+                conv_out = act_out
             to_nhwc(conv_out, out_name, out_fp16)
             continue
 
-        if code == 4:  # DEPTHWISE_CONV_2D (emit com.microsoft.FusedConv when activation == Relu)
+        if code == 4:  # Standard ONNX Depthwise Conv + Relu (auto-transformed to NhwcFusedConv!)
             pad_mode = reader.buf[reader.foff(opt, 0)] if reader.foff(opt, 0) else 0
             sw = reader.i32(reader.foff(opt, 1)) if reader.foff(opt, 1) else 1
             sh = reader.i32(reader.foff(opt, 2)) if reader.foff(opt, 2) else 1
@@ -527,82 +498,44 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
             pads = calc_same_pads(in_h, in_w, kh, kw, sh, sw) if pad_mode == 0 else [0, 0, 0, 0]
 
             conv_out = next_name("dw_nchw")
-            if act == ACT_RELU:
-                nodes.append(
-                    helper.make_node(
-                        "FusedConv",
-                        conv_ins,
-                        [conv_out],
-                        domain="com.microsoft",
-                        kernel_shape=[kh, kw],
-                        strides=[sh, sw],
-                        dilations=[dh, dw],
-                        pads=pads,
-                        group=c_out,
-                        activation="Relu",
-                    )
+            nodes.append(
+                helper.make_node(
+                    "Conv",
+                    conv_ins,
+                    [conv_out],
+                    kernel_shape=[kh, kw],
+                    strides=[sh, sw],
+                    dilations=[dh, dw],
+                    pads=pads,
+                    group=c_out,
                 )
-            else:
-                nodes.append(
-                    helper.make_node(
-                        "Conv",
-                        conv_ins,
-                        [conv_out],
-                        kernel_shape=[kh, kw],
-                        strides=[sh, sw],
-                        dilations=[dh, dw],
-                        pads=pads,
-                        group=c_out,
-                    )
-                )
-                if act != ACT_NONE:
-                    act_out = next_name("dw_act")
-                    apply_fused_act(conv_out, act_out, act, out_fp16)
-                    conv_out = act_out
+            )
             if out_fp16:
                 tensor_is_fp16.add(conv_out)
+            if act != ACT_NONE:
+                act_out = next_name("dw_act")
+                apply_fused_act(conv_out, act_out, act, out_fp16)
+                conv_out = act_out
             to_nhwc(conv_out, out_name, out_fp16)
             continue
 
-        if code == 9:  # FULLY_CONNECTED -> fused Gemm (MatMul+BiasAdd in 1 GPU shader!)
+        if code == 9:  # Clean MatMul + Add (zero extra Reshape overhead on WebGPU)
             x = get_in(ins[0], want_fp16=use_fp16)
-            in_shape = reader.tensor_shape(ins[0])
-            out_shape = reader.tensor_shape(out_ti)
-            has_bias = len(ins) > 2 and ins[2] >= 0
-            if has_bias and len(in_shape) == 3 and in_shape[0] == 1:
-                m_dim, k_dim = in_shape[1], in_shape[2]
-                s_in = add_const(next_name("s2d"), np.array([m_dim, k_dim], dtype=np.int64))
-                s_out = add_const(next_name("s3d"), np.array(out_shape, dtype=np.int64))
-                x2d = next_name("fc_2d")
-                nodes.append(helper.make_node("Reshape", [x, s_in], [x2d]))
-                w_arr = const_arrays[ins[1]].copy()  # [Cout, Cin] -> transB=1
-                if use_fp16:
-                    w_arr = w_arr.astype(np.float16)
-                w_name = add_const(next_name(f"w_gemm_{ins[1]}"), w_arr)
+            w_arr = np.transpose(const_arrays[ins[1]], (1, 0)).copy()
+            if use_fp16:
+                w_arr = w_arr.astype(np.float16)
+            w_name = add_const(next_name(f"w_fc_{ins[1]}"), w_arr)
+            mm_out = next_name("fc_mm")
+            nodes.append(helper.make_node("MatMul", [x, w_name], [mm_out]))
+            if out_fp16:
+                tensor_is_fp16.add(mm_out)
+            if len(ins) > 2 and ins[2] >= 0:
                 b_name = get_in(ins[2], want_fp16=use_fp16)
-                g_out = next_name("gemm_2d")
-                nodes.append(helper.make_node("Gemm", [x2d, w_name, b_name], [g_out], transB=1))
-                nodes.append(helper.make_node("Reshape", [g_out, s_out], [out_name]))
-                if out_fp16:
-                    tensor_is_fp16.add(x2d)
-                    tensor_is_fp16.add(g_out)
-                    tensor_is_fp16.add(out_name)
+                nodes.append(helper.make_node("Add", [mm_out, b_name], [out_name]))
             else:
-                w_arr = np.transpose(const_arrays[ins[1]], (1, 0)).copy()
-                if use_fp16:
-                    w_arr = w_arr.astype(np.float16)
-                w_name = add_const(next_name(f"w_fc_{ins[1]}"), w_arr)
-                mm_out = next_name("fc_mm")
-                nodes.append(helper.make_node("MatMul", [x, w_name], [mm_out]))
-                if out_fp16:
-                    tensor_is_fp16.add(mm_out)
-                if has_bias:
-                    b_name = get_in(ins[2], want_fp16=use_fp16)
-                    nodes.append(helper.make_node("Add", [mm_out, b_name], [out_name]))
-                else:
-                    nodes.append(helper.make_node("Identity", [mm_out], [out_name]))
-                if out_fp16:
-                    tensor_is_fp16.add(out_name)
+                nodes.append(helper.make_node("Identity", [mm_out], [out_name]))
+            if out_fp16:
+                tensor_is_fp16.add(out_name)
             continue
 
         if code == 22:  # RESHAPE
@@ -619,28 +552,6 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
             perm = [int(v) for v in const_arrays[ins[1]].tolist()]
             nodes.append(helper.make_node("Transpose", [x], [out_name], perm=perm))
             if out_fp16:
-                tensor_is_fp16.add(out_name)
-            continue
-
-        if code == 40:  # MEAN
-            x = get_in(ins[0], want_fp16=use_fp16)
-            axes = [int(v) for v in const_arrays[ins[1]].reshape(-1).tolist()]
-            keepdims = int(reader.buf[reader.foff(opt, 0)]) if (opt and reader.foff(opt, 0)) else 0
-            axes_name = add_const(next_name("axes"), np.array(axes, dtype=np.int64))
-            nodes.append(
-                helper.make_node("ReduceMean", [x, axes_name], [out_name], keepdims=keepdims)
-            )
-            if out_fp16:
-                tensor_is_fp16.add(out_name)
-            continue
-
-        if code == 76:  # RSQRT
-            x = get_in(ins[0], want_fp16=use_fp16)
-            sq = next_name("sqrt")
-            nodes.append(helper.make_node("Sqrt", [x], [sq]))
-            nodes.append(helper.make_node("Reciprocal", [sq], [out_name]))
-            if out_fp16:
-                tensor_is_fp16.add(sq)
                 tensor_is_fp16.add(out_name)
             continue
 
@@ -712,8 +623,8 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
 
     graph = helper.make_graph(
         pruned_nodes,
-        "glr_head_small_v4_nchw",
-        inputs=[helper.make_tensor_value_info("image_nchw", TensorProto.FLOAT, [1, 3, 448, 448])],
+        "glr_head_small_v4_nhwc",
+        inputs=[helper.make_tensor_value_info("image_nhwc", TensorProto.FLOAT, [1, 448, 448, 3])],
         outputs=[
             helper.make_tensor_value_info("raw_coords", TensorProto.FLOAT, [1, 729, 2]),
             helper.make_tensor_value_info("raw_log_vars", TensorProto.FLOAT, [1, 729, 1]),
@@ -724,7 +635,7 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
     model = helper.make_model(
         graph,
         producer_name="gnm-js-converter",
-        opset_imports=[helper.make_opsetid("", 20), helper.make_opsetid("com.microsoft", 1)],
+        opset_imports=[helper.make_opsetid("", 20)],
     )
     model.ir_version = 10
     onnx.checker.check_model(model)
@@ -755,8 +666,8 @@ def verify_models(tflite_path: Path, onnx_fp32: Path, onnx_fp16: Path, image_pat
     sess32 = ort.InferenceSession(str(onnx_fp32), providers=["CPUExecutionProvider"])
     sess16 = ort.InferenceSession(str(onnx_fp16), providers=["CPUExecutionProvider"])
 
-    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 3, 1, 1)
-    inv_std = np.array([4.366812229156494, 4.464285373687744, 4.44444465637207], dtype=np.float32).reshape(1, 3, 1, 1)
+    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 1, 1, 3)
+    inv_std = np.array([4.366812229156494, 4.464285373687744, 4.44444465637207], dtype=np.float32).reshape(1, 1, 1, 3)
 
     for img_path in image_paths:
         img = Image.open(img_path).convert("RGB")
@@ -766,7 +677,7 @@ def verify_models(tflite_path: Path, onnx_fp32: Path, onnx_fp16: Path, image_pat
         top = (h - side) // 2
         crop = img.crop((left, top, left + side, top + side)).resize((448, 448), Image.BILINEAR)
         arr_u8 = np.asarray(crop, dtype=np.uint8)[None, ...]
-        arr_nchw = (np.transpose(arr_u8.astype(np.float32), (0, 3, 1, 2)) / 255.0 - mean) * inv_std
+        arr_nhwc = (arr_u8.astype(np.float32) / 255.0 - mean) * inv_std
 
         t0 = time.perf_counter()
         interp.set_tensor(in_det["index"], arr_u8)
@@ -776,12 +687,12 @@ def verify_models(tflite_path: Path, onnx_fp32: Path, onnx_fp16: Path, image_pat
         ref_v = interp.get_tensor(v_idx)
 
         t0 = time.perf_counter()
-        rc32, rv32 = sess32.run(None, {"image_nchw": arr_nchw})
+        rc32, rv32 = sess32.run(None, {"image_nhwc": arr_nhwc})
         c32, v32 = decode_raw_glr(rc32, rv32)
         t_32 = (time.perf_counter() - t0) * 1000
 
         t0 = time.perf_counter()
-        rc16, rv16 = sess16.run(None, {"image_nchw": arr_nchw})
+        rc16, rv16 = sess16.run(None, {"image_nhwc": arr_nhwc})
         c16, v16 = decode_raw_glr(rc16, rv16)
         t_16 = (time.perf_counter() - t0) * 1000
 
