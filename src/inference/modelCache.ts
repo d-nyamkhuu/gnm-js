@@ -7,6 +7,7 @@ export interface FetchProgress {
 }
 
 export const HF_MODEL_URLS = {
+  glrOnnxFp16: './models/glr_head_small_fp16.onnx',
   glrSmall:
     'https://huggingface.co/google/glr-v4/resolve/main/v4_0/tflite/glr_head_small/model.tflite',
   expressionMapper:

@@ -7,39 +7,55 @@ import path from 'node:path';
  * so LiteRT.js loads its WebAssembly / XNNPACK / WebGPU binaries from same-origin
  * with zero external CDN dependency and works cleanly in mobile browsers.
  */
-function copyLiteRtWasmPlugin(): Plugin {
-  const srcDir = path.resolve(__dirname, 'node_modules/@litertjs/core/wasm');
-  const destDir = path.resolve(__dirname, 'public/wasm/litert');
+function copyRuntimeWasmPlugin(): Plugin {
+  const litertSrc = path.resolve(__dirname, 'node_modules/@litertjs/core/wasm');
+  const litertDest = path.resolve(__dirname, 'public/wasm/litert');
+  const ortSrc = path.resolve(__dirname, 'node_modules/onnxruntime-web/dist');
+  const ortDest = path.resolve(__dirname, 'public/wasm/ort');
+  const ortFiles = [
+    'ort-wasm-simd-threaded.jsep.mjs',
+    'ort-wasm-simd-threaded.jsep.wasm',
+    'ort-wasm-simd-threaded.asyncify.mjs',
+    'ort-wasm-simd-threaded.asyncify.wasm',
+    'ort-wasm-simd-threaded.mjs',
+    'ort-wasm-simd-threaded.wasm',
+  ];
 
-  const syncWasm = () => {
+  const syncDir = (srcDir: string, destDir: string, allowList?: string[]) => {
     if (!fs.existsSync(srcDir)) return;
     fs.mkdirSync(destDir, { recursive: true });
-    for (const file of fs.readdirSync(srcDir)) {
+    const entries = allowList ?? fs.readdirSync(srcDir);
+    for (const file of entries) {
       const from = path.join(srcDir, file);
       const to = path.join(destDir, file);
-      if (!fs.statSync(from).isFile()) continue;
+      if (!fs.existsSync(from) || !fs.statSync(from).isFile()) continue;
       if (!fs.existsSync(to) || fs.statSync(from).size !== fs.statSync(to).size) {
         fs.copyFileSync(from, to);
       }
     }
   };
 
+  const syncAll = () => {
+    syncDir(litertSrc, litertDest);
+    syncDir(ortSrc, ortDest, ortFiles);
+  };
+
   return {
-    name: 'copy-litert-wasm',
+    name: 'copy-runtime-wasm',
     buildStart() {
-      syncWasm();
+      syncAll();
     },
     configureServer() {
-      syncWasm();
+      syncAll();
     },
   };
 }
 
 export default defineConfig({
   base: './',
-  plugins: [copyLiteRtWasmPlugin()],
+  plugins: [copyRuntimeWasmPlugin()],
   optimizeDeps: {
-    exclude: ['@litertjs/core'],
+    exclude: ['@litertjs/core', 'onnxruntime-web'],
   },
   server: {
     host: true,

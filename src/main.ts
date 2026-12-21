@@ -112,11 +112,11 @@ class GnmWebApp {
       this.fitter = new GnmLandmarkFitter(this.landmarkModel);
       this.overlay = new LandmarkOverlayRenderer(this.overlayCanvas, this.landmarkModel);
 
-      // Download both LiteRT .tflite models from Hugging Face with Cache API persistence
+      // Download OpenXR mapper (2.7 MB from HF) and FP16 ONNX GLR (16.7 MB same-origin) with Cache API
       let mapperLoaded = 0;
       let mapperTotal = 2_710_000;
       let glrLoaded = 0;
-      let glrTotal = 33_359_088;
+      let glrTotal = 16_670_000;
 
       const updateDownloadProgress = (fromCache: boolean) => {
         const pct = Math.min(82, 10 + Math.round(((mapperLoaded + glrLoaded) / (mapperTotal + glrTotal)) * 72));
@@ -124,8 +124,8 @@ class GnmWebApp {
         const mbAll = ((mapperTotal + glrTotal) / 1e6).toFixed(1);
         this.setLoader(
           pct,
-          fromCache ? 'Restoring cached GNM v4 models…' : 'Downloading GNM v4 LiteRT models…',
-          `${mbDone} / ${mbAll} MB · Hugging Face CDN (cached locally after first load)`
+          fromCache ? 'Restoring cached GNM v4 models…' : 'Downloading GNM v4 FP16 models…',
+          `${mbDone} / ${mbAll} MB · 100% client-side (cached after first load)`
         );
       };
 
@@ -135,7 +135,7 @@ class GnmWebApp {
           mapperTotal = Math.max(p.total, mapperTotal);
           updateDownloadProgress(p.fromCache);
         }),
-        fetchCachedBinary(HF_MODEL_URLS.glrSmall, (p) => {
+        fetchCachedBinary(HF_MODEL_URLS.glrOnnxFp16, (p) => {
           glrLoaded = p.loaded;
           glrTotal = Math.max(p.total, glrTotal);
           updateDownloadProgress(p.fromCache);
@@ -148,8 +148,8 @@ class GnmWebApp {
 
       this.setLoader(
         92,
-        'Compiling & testing GLR Edge XXS…',
-        'Verifying WebGPU FP32 / FP16 / WASM accuracy'
+        'Compiling GLR FP16 (WebGPU / WASM)…',
+        'Initializing ONNX Runtime Web & running face accuracy check'
       );
       const validationImg = await this.loadValidationImage();
       this.glr = await GlrPredictor.create(glrBytes, !this.chkForceWasm.checked, validationImg);
@@ -183,7 +183,7 @@ class GnmWebApp {
   private updateBackendUi(): void {
     if (!this.glr) return;
     this.diagGlr.textContent = this.glr.backendLabel;
-    this.runtimeBadge.textContent = `LiteRT · ${this.glr.shortBadgeLabel}`;
+    this.runtimeBadge.textContent = `ORT · ${this.glr.shortBadgeLabel}`;
     this.chkForceWasm.checked = this.glr.accelerator === 'wasm';
     this.diagWebGpuNote.textContent =
       this.glr.fallbackReason ??
@@ -202,7 +202,7 @@ class GnmWebApp {
       old?.dispose();
 
       const [glrBytes, validationImg] = await Promise.all([
-        fetchCachedBinary(HF_MODEL_URLS.glrSmall),
+        fetchCachedBinary(HF_MODEL_URLS.glrOnnxFp16),
         this.loadValidationImage(),
       ]);
       this.glr = await GlrPredictor.create(glrBytes, preferWebGpu, validationImg);

@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@litertjs/core": "^2.6.0",
+    "onnxruntime-web": "^1.31.1",
     "three": "^0.176.0"
   },
   "devDependencies": {

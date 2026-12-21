@@ -8,7 +8,7 @@
 Phone Camera / Video / Image
    │
    ▼  Adaptive 448×448 ROI crop (LandmarkTracker port, expansion = 0.2)
-GLR v4 Edge XXS (32 MB .tflite) ──► LiteRT.js (WebGPU FP16 → WASM XNNPACK fallback)
+GLR v4 Edge XXS (16.7 MB FP16 .onnx) ──► ONNX Runtime Web (WebGPU FP16 → Multi-threaded SIMD WASM)
    │  729 dense landmarks (663 face + 66 tongue, incl. 16 iris) + per-point sigma
    ▼
 Real-Time 3D GNM Fitter (TypeScript, 876 KB GNM-729 basis)
@@ -48,11 +48,11 @@ Mobile browsers require **HTTPS** for `navigator.mediaDevices.getUserMedia`:
 - **Static deploy (recommended)**: Deploy `dist/` to GitHub Pages, Vercel, or Cloudflare Pages (automatic HTTPS), then open the URL on your phone.
 - **Local LAN testing**: Run `npm run dev` and expose port `5173` over an HTTPS tunnel (e.g., `cloudflared tunnel --url http://localhost:5173` or `ngrok http 5173`).
 
-On first load, the browser downloads `glr_head_small/model.tflite` (~32 MB) and `gnm_head_pca_to_openxr/model.tflite` (~2.6 MB) directly from Hugging Face via CORS and caches them locally via the browser Cache API for instant repeat opens.
+On first load, the browser caches `public/models/glr_head_small_fp16.onnx` (~16.7 MB, converted from Google's Apache-2.0 `glr_head_small/model.tflite` with fused `LayerNormalization`, native `Gelu`, and an FP32 decode head) and `gnm_head_pca_to_openxr/model.tflite` (~2.6 MB from Hugging Face) via the browser Cache API. A lightweight COOP/COEP service worker (`public/coi-serviceworker.js`) unlocks `SharedArrayBuffer` on GitHub Pages for multi-threaded SIMD128 WASM fallback when WebGPU is unavailable.
 
-## Regenerating the Compact GNM-729 Basis
+## Regenerating Derived Assets
 
-`public/data/gnm_v4_landmarks.bin` (~876 KiB) slices `gnm_head.npz` (54 MB) to just the 729 GLR landmark vertices. To regenerate it from fresh GNM v4.0 artifacts (uses Python stdlib only):
+`public/data/gnm_v4_landmarks.bin` (~876 KiB) slices `gnm_head.npz` (54 MB) to just the 729 GLR landmark vertices (Python stdlib only):
 
 ```bash
 python3 scripts/extract_gnm_729.py \
@@ -62,7 +62,17 @@ python3 scripts/extract_gnm_729.py \
   --out-dir public/data
 ```
 
+To regenerate `public/models/glr_head_small_fp16.onnx` from Google's `glr_head_small/model.tflite` and verify accuracy against `ai-edge-litert`:
+
+```bash
+python3 scripts/convert_glr_to_onnx.py \
+  --tflite /path/to/glr_head_small/model.tflite \
+  --out-fp32 /tmp/glr_head_small_fp32.onnx \
+  --out-fp16 public/models/glr_head_small_fp16.onnx \
+  --verify-images public/samples/image_01.jpg public/samples/image_03.jpg
+```
+
 ## Attribution & License
 
-- GNM v4.0 models, sample media, and OpenXR `.glb` avatars (`avatar1.glb`–`avatar4.glb`) are derived from [google/GNM](https://github.com/google/GNM) and [android/xr-unity-samples](https://github.com/android/xr-unity-samples), licensed under Apache 2.0.
+- GNM v4.0 models (`google/glr-v4`, `google/gnm-expression-mapper-v4`), sample media, and OpenXR `.glb` avatars (`avatar1.glb`–`avatar4.glb`) are derived from [google/GNM](https://github.com/google/GNM) and [android/xr-unity-samples](https://github.com/android/xr-unity-samples), licensed under Apache 2.0.
 - This repository is licensed under the license in [LICENSE](./LICENSE).

@@ -1,5 +1,5 @@
-import { CompiledModel, Tensor } from '@litertjs/core';
-import { ActiveAccelerator, compileTfliteModel, initLiteRtRuntime } from './litertRuntime';
+import { ActiveAccelerator } from './litertRuntime';
+import { OrtGlrSession, initOrtRuntime } from './ortGlrRunner';
 import {
   CropRoi,
   buildInitialCenteredRoi,
@@ -8,7 +8,6 @@ import {
   extractRoiRgbUint8,
   mapRoiToImageCoords,
 } from './roi';
-import { patchTfliteUint8InputToFloat32 } from './tflitePatch';
 
 export interface GlrPrediction {
   /** 729 landmarks in full-image pixel coordinates, flat `[x0, y0, x1, y1, ...]`. */
@@ -41,24 +40,20 @@ const BOOTSTRAP_REFINE_SIGMA_THRESHOLD = 0.28;
 
 /**
  * Browser-side runner for Google's GLR v4 (`glr_head_small` / ViT Edge XXS)
- * producing 729 dense facial + tongue landmarks and per-point uncertainties.
+ * converted to mixed-precision FP16 ONNX (FP32 decode head) and executed via
+ * ONNX Runtime Web (WebGPU FP16 -> Multi-threaded SIMD128 WASM).
  */
 export class GlrPredictor {
-  private readonly model: CompiledModel;
+  private readonly ortSession: OrtGlrSession;
   readonly accelerator: ActiveAccelerator;
   readonly fullyAccelerated: boolean;
   readonly backendLabel: string;
   readonly shortBadgeLabel: string;
   readonly fallbackReason: string | null;
-  private readonly useFloat32Input: boolean;
 
-  private readonly inputKey: string;
-  private readonly coordsKey: string;
-  private readonly varKey: string;
   private readonly scratchCanvas: HTMLCanvasElement;
   private readonly scratchCtx: CanvasRenderingContext2D;
   private readonly rgbUint8 = new Uint8Array(GLR_INPUT_SIZE * GLR_INPUT_SIZE * 3);
-  private readonly rgbFloat32 = new Float32Array(GLR_INPUT_SIZE * GLR_INPUT_SIZE * 3);
 
   private readonly imageCoords = new Float32Array(GLR_NUM_LANDMARKS * 2);
   private readonly roiCoords = new Float32Array(GLR_NUM_LANDMARKS * 2);
@@ -71,34 +66,18 @@ export class GlrPredictor {
   private consecutiveLowConf = 0;
 
   private constructor(
-    model: CompiledModel,
+    ortSession: OrtGlrSession,
     accelerator: ActiveAccelerator,
-    fullyAccelerated: boolean,
     backendLabel: string,
     shortBadgeLabel: string,
-    useFloat32Input: boolean,
     fallbackReason: string | null
   ) {
-    this.model = model;
+    this.ortSession = ortSession;
     this.accelerator = accelerator;
-    this.fullyAccelerated = fullyAccelerated;
+    this.fullyAccelerated = accelerator === 'webgpu';
     this.backendLabel = backendLabel;
     this.shortBadgeLabel = shortBadgeLabel;
-    this.useFloat32Input = useFloat32Input;
     this.fallbackReason = fallbackReason;
-
-    const inputs = model.getInputDetails();
-    const outputs = model.getOutputDetails();
-    this.inputKey = inputs[0]?.name ?? 'image';
-
-    const coordOut = outputs.find(
-      (o) => o.name.includes('pixel') || o.shape[o.shape.length - 1] === 2
-    );
-    const varOut = outputs.find(
-      (o) => o.name.includes('var') || o.shape[o.shape.length - 1] === 1
-    );
-    this.coordsKey = coordOut?.name ?? outputs[0]?.name ?? 'landmarks_pixel';
-    this.varKey = varOut?.name ?? outputs[1]?.name ?? 'landmarks_variances';
 
     this.scratchCanvas = document.createElement('canvas');
     this.scratchCanvas.width = GLR_INPUT_SIZE;
@@ -118,114 +97,65 @@ export class GlrPredictor {
   }
 
   /**
-   * Compiles GLR and runs a real-face accuracy self-test across candidate
-   * accelerators, starting with a Float32-input patched graph for WebGPU
-   * (avoiding mobile GPU uint8 storage buffer issues) before falling back to
-   * multi-threaded XNNPACK WASM.
+   * Initializes ONNX Runtime Web for `glr_head_small_fp16.onnx`, verifying
+   * WebGPU FP16 with a real-face self-test before falling back to multi-threaded
+   * SIMD128 WASM (works on iOS Safari without `relaxedSimd`).
    */
   static async create(
-    modelBytes: Uint8Array,
+    onnxBytes: Uint8Array,
     preferWebGpu = true,
     validationImage?: HTMLImageElement | null
   ): Promise<GlrPredictor> {
-    const caps = await initLiteRtRuntime();
-    const float32Patched = patchTfliteUint8InputToFloat32(modelBytes);
-    const wasmThreadsLabel = caps.threads
-      ? `WASM ${Math.min(4, Math.max(2, caps.threadCount))}T`
-      : 'WASM 1T';
+    const caps = await initOrtRuntime();
+    const wasmTag = `WASM ${caps.threadCount}T`;
+    const envTag = `coi=${caps.crossOriginIsolated ? 1 : 0} thr=${caps.threadCount} gpu=${caps.webgpu ? 1 : 0} f16=${caps.shaderF16 ? 1 : 0}`;
+    const notes: string[] = [];
 
-    interface Attempt {
-      bytes: Uint8Array;
-      preferWebGpu: boolean;
-      fp16Gpu: boolean;
-      useF32Input: boolean;
+    const attempts: Array<{
+      provider: 'webgpu' | 'wasm';
       label: string;
       shortLabel: string;
-    }
+    }> = [];
 
-    const attempts: Attempt[] = [];
     if (preferWebGpu && caps.webgpu) {
-      if (float32Patched) {
-        attempts.push({
-          bytes: float32Patched,
-          preferWebGpu: true,
-          fp16Gpu: false,
-          useF32Input: true,
-          label: 'WebGPU FP32 (F32)',
-          shortLabel: 'WebGPU FP32',
-        });
-        attempts.push({
-          bytes: float32Patched,
-          preferWebGpu: true,
-          fp16Gpu: true,
-          useF32Input: true,
-          label: 'WebGPU FP16 (F32)',
-          shortLabel: 'WebGPU FP16',
-        });
-      }
       attempts.push({
-        bytes: modelBytes,
-        preferWebGpu: true,
-        fp16Gpu: false,
-        useF32Input: false,
-        label: 'WebGPU FP32 (U8)',
-        shortLabel: 'WebGPU FP32',
+        provider: 'webgpu',
+        label: caps.shaderF16 ? 'ORT WebGPU FP16' : 'ORT WebGPU',
+        shortLabel: caps.shaderF16 ? 'WebGPU FP16' : 'WebGPU',
       });
-    }
-
-    attempts.push({
-      bytes: modelBytes,
-      preferWebGpu: false,
-      fp16Gpu: false,
-      useF32Input: false,
-      label: `XNNPACK ${wasmThreadsLabel}`,
-      shortLabel: wasmThreadsLabel,
-    });
-
-    const notes: string[] = [];
-    const envTag = `coi=${caps.crossOriginIsolated ? 1 : 0} simd=${caps.relaxedSimd ? 1 : 0} thr=${caps.threads ? caps.threadCount : 1} gpu=${caps.webgpu ? 1 : 0}`;
-    if (preferWebGpu && !caps.webgpu) {
+    } else if (preferWebGpu) {
       notes.push('WebGPU unavailable');
     }
 
+    attempts.push({
+      provider: 'wasm',
+      label: `ORT ${wasmTag}`,
+      shortLabel: wasmTag,
+    });
+
     for (const attempt of attempts) {
-      let compiled;
+      let session: OrtGlrSession;
       try {
-        compiled = await compileTfliteModel(attempt.bytes, {
-          preferWebGpu: attempt.preferWebGpu,
-          fp16Gpu: attempt.fp16Gpu,
-          allowWasmFallback: !attempt.preferWebGpu,
-        });
+        session = await OrtGlrSession.create(onnxBytes, attempt.provider);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        notes.push(`${attempt.label} compile: ${msg}`);
+        console.warn(`[GLR] ${attempt.label} session init failed:`, err);
+        notes.push(`${attempt.label}: ${msg}`);
         continue;
       }
-
-      const label =
-        compiled.accelerator === 'wasm'
-          ? `XNNPACK ${wasmThreadsLabel}`
-          : compiled.fullyAccelerated
-            ? attempt.label
-            : `${attempt.label} + WASM`;
-
-      const shortLabel =
-        compiled.accelerator === 'wasm' ? wasmThreadsLabel : attempt.shortLabel;
 
       const diagSummary =
         notes.length > 0
           ? `[${envTag}] ${notes.join(' | ')}`
-          : compiled.accelerator === 'wasm'
+          : attempt.provider === 'wasm'
             ? `[${envTag}]`
-            : null;
+            : `[${envTag}] Native GPU OK`;
 
       const candidate = new GlrPredictor(
-        compiled.model,
-        compiled.accelerator,
-        compiled.fullyAccelerated,
-        label,
-        shortLabel,
-        attempt.useF32Input,
+        session,
+        attempt.provider,
+        attempt.label,
+        attempt.shortLabel,
         diagSummary
       );
 
@@ -234,13 +164,13 @@ export class GlrPredictor {
         return candidate;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        console.warn(`[GLR] Backend ${label} failed self-test:`, err);
+        console.warn(`[GLR] ${attempt.label} failed self-test:`, err);
         notes.push(`${attempt.label}: ${msg}`);
         candidate.dispose();
       }
     }
 
-    throw new Error(`GLR failed on all backends: ${notes.join(' | ')}`);
+    throw new Error(`GLR failed on all backends: [${envTag}] ${notes.join(' | ')}`);
   }
 
   private async runWarmupSelfTest(validationImage?: HTMLImageElement | null): Promise<void> {
@@ -421,47 +351,8 @@ export class GlrPredictor {
     return buildInitialCenteredRoi(srcWidth, srcHeight, GLR_INPUT_SIZE);
   }
 
-  private async executeRaw(rgb: Uint8Array): Promise<{ coords: Float32Array; vars: Float32Array }> {
-    let hostInput: Tensor;
-    if (this.useFloat32Input) {
-      const f32 = this.rgbFloat32;
-      for (let i = 0; i < rgb.length; i++) f32[i] = rgb[i];
-      hostInput = new Tensor(f32, [1, GLR_INPUT_SIZE, GLR_INPUT_SIZE, 3]);
-    } else {
-      hostInput = new Tensor(rgb, [1, GLR_INPUT_SIZE, GLR_INPUT_SIZE, 3]);
-    }
-
-    let outputs: Record<string, Tensor> | Tensor[] | null = null;
-    try {
-      outputs = await this.model.run({ [this.inputKey]: hostInput });
-
-      let coordTensor: Tensor | undefined;
-      let varTensor: Tensor | undefined;
-      if (Array.isArray(outputs)) {
-        coordTensor = outputs[0];
-        varTensor = outputs[1];
-      } else {
-        coordTensor = outputs[this.coordsKey];
-        varTensor = outputs[this.varKey];
-      }
-      if (!coordTensor || !varTensor) {
-        throw new Error(
-          `Unexpected GLR outputs: ${Array.isArray(outputs) ? outputs.length : Object.keys(outputs).join(', ')}`
-        );
-      }
-
-      const rawCoords = (await coordTensor.data()) as Float32Array;
-      const rawVars = (await varTensor.data()) as Float32Array;
-      return { coords: rawCoords, vars: rawVars };
-    } finally {
-      if (outputs) {
-        const list = Array.isArray(outputs) ? outputs : Object.values(outputs);
-        for (const t of list) {
-          if (!t.deleted) t.delete();
-        }
-      }
-      if (!hostInput.deleted) hostInput.delete();
-    }
+  private executeRaw(rgb: Uint8Array): Promise<{ coords: Float32Array; vars: Float32Array }> {
+    return this.ortSession.run(rgb);
   }
 
   private async runSinglePass(
@@ -532,8 +423,6 @@ export class GlrPredictor {
   }
 
   dispose(): void {
-    if (!this.model.deleted) {
-      this.model.delete();
-    }
+    this.ortSession.dispose();
   }
 }
