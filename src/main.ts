@@ -68,6 +68,9 @@ class GnmWebApp {
   private readonly diagFitMs = document.getElementById('diag-fit-ms')!;
   private readonly diagMapMs = document.getElementById('diag-map-ms')!;
   private readonly diagSigma = document.getElementById('diag-sigma')!;
+  private readonly diagStatus = document.getElementById('diag-status')!;
+  private readonly chkForceWasm = document.getElementById('chk-force-wasm') as HTMLInputElement;
+  private switchingBackend = false;
 
   constructor() {
     const avatarCanvas = document.getElementById('avatar-canvas') as HTMLCanvasElement;
@@ -142,21 +145,13 @@ class GnmWebApp {
       this.mapper = await OpenXRExpressionMapper.create(mapperBytes);
       this.diagMapper.textContent = this.mapper.accelerator.toUpperCase();
 
-      this.setLoader(92, 'Compiling GLR Edge XXS (729 landmarks)…', 'Initializing WebGPU / WASM backend');
-      this.glr = await GlrPredictor.create(glrBytes, true);
-      const glrTag =
-        this.glr.accelerator === 'webgpu'
-          ? this.glr.fullyAccelerated
-            ? 'WebGPU FP16'
-            : 'WebGPU+WASM'
-          : 'WASM';
-      this.diagGlr.textContent =
-        this.glr.accelerator === 'webgpu'
-          ? this.glr.fullyAccelerated
-            ? 'WebGPU FP16'
-            : 'WebGPU + WASM'
-          : 'WASM XNNPACK';
-      this.runtimeBadge.textContent = `LiteRT · ${glrTag}`;
+      this.setLoader(
+        92,
+        'Compiling & testing GLR Edge XXS…',
+        'Verifying WebGPU FP16 / FP32 / WASM execution'
+      );
+      this.glr = await GlrPredictor.create(glrBytes, !this.chkForceWasm.checked);
+      this.updateBackendUi();
 
       this.setLoader(100, 'Ready — 100% on-device', 'Tap Start Camera or Demo Clip to begin');
       setTimeout(() => {
@@ -169,7 +164,48 @@ class GnmWebApp {
       const msg = err instanceof Error ? err.message : String(err);
       console.error('[GNM-JS] Initialization failed:', err);
       this.runtimeBadge.textContent = 'Load Error';
+      this.diagStatus.textContent = msg;
       this.setLoader(0, 'Model initialization failed', msg);
+    }
+  }
+
+  private updateBackendUi(): void {
+    if (!this.glr) return;
+    const shortTag =
+      this.glr.backendLabel === 'WASM XNNPACK'
+        ? 'WASM'
+        : this.glr.backendLabel === 'WebGPU + WASM'
+          ? 'WebGPU+WASM'
+          : this.glr.backendLabel;
+    this.diagGlr.textContent = this.glr.backendLabel;
+    this.runtimeBadge.textContent = `LiteRT · ${shortTag}`;
+    this.chkForceWasm.checked = this.glr.accelerator === 'wasm';
+    this.diagStatus.textContent = this.glr.fallbackReason
+      ? `Fallback (${this.glr.fallbackReason.slice(0, 48)})`
+      : 'OK';
+  }
+
+  private async switchGlrBackend(preferWebGpu: boolean, reason?: string): Promise<void> {
+    if (this.switchingBackend) return;
+    this.switchingBackend = true;
+    try {
+      this.runtimeBadge.textContent = 'Switching…';
+      this.diagStatus.textContent = reason ?? 'Recompiling GLR…';
+      const old = this.glr;
+      this.glr = null;
+      old?.dispose();
+
+      const glrBytes = await fetchCachedBinary(HF_MODEL_URLS.glrSmall);
+      this.glr = await GlrPredictor.create(glrBytes, preferWebGpu);
+      this.updateBackendUi();
+      if (reason) this.diagStatus.textContent = reason;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[GNM-JS] Backend switch failed:', err);
+      this.diagStatus.textContent = msg;
+      this.runtimeBadge.textContent = 'Error';
+    } finally {
+      this.switchingBackend = false;
     }
   }
 
@@ -336,6 +372,10 @@ class GnmWebApp {
 
     this.chkManual.addEventListener('change', () => {
       this.manualMode = this.chkManual.checked;
+    });
+
+    this.chkForceWasm.addEventListener('change', () => {
+      void this.switchGlrBackend(!this.chkForceWasm.checked);
     });
 
     const rngSmooth = document.getElementById('rng-smoothing') as HTMLInputElement;
@@ -517,36 +557,48 @@ class GnmWebApp {
     const step = async () => {
       if (!this.inferenceActive || token !== this.inferenceLoopToken) return;
 
-      if (!this.glr || !this.mapper || !this.fitter) {
-        // Wait for models to finish compiling
+      if (!this.glr || !this.mapper || !this.fitter || this.switchingBackend) {
+        // Wait for models to finish compiling or switching backends
         setTimeout(() => void step(), 120);
         return;
       }
 
-      if (this.inputMode === 'image') {
-        if (this.pendingImageFrame) {
-          this.pendingImageFrame = false;
+      try {
+        if (this.inputMode === 'image') {
+          if (this.pendingImageFrame) {
+            this.pendingImageFrame = false;
+            await this.processSingleFrame(
+              this.imageEl,
+              this.imageEl.naturalWidth,
+              this.imageEl.naturalHeight,
+              true
+            );
+          }
+          return;
+        }
+
+        if (
+          (this.inputMode === 'camera' || this.inputMode === 'video') &&
+          this.videoEl.readyState >= 2 &&
+          this.videoEl.videoWidth > 0
+        ) {
           await this.processSingleFrame(
-            this.imageEl,
-            this.imageEl.naturalWidth,
-            this.imageEl.naturalHeight,
-            true
+            this.videoEl,
+            this.videoEl.videoWidth,
+            this.videoEl.videoHeight,
+            false
           );
         }
-        return;
-      }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('[GNM-JS] Frame inference error:', err);
+        this.diagStatus.textContent = msg.slice(0, 64);
 
-      if (
-        (this.inputMode === 'camera' || this.inputMode === 'video') &&
-        this.videoEl.readyState >= 2 &&
-        this.videoEl.videoWidth > 0
-      ) {
-        await this.processSingleFrame(
-          this.videoEl,
-          this.videoEl.videoWidth,
-          this.videoEl.videoHeight,
-          false
-        );
+        // If WebGPU throws mid-session (e.g. mobile Safari Metal error or device lost),
+        // seamlessly switch GLR to CPU WASM and keep tracking alive.
+        if (this.glr?.accelerator === 'webgpu') {
+          await this.switchGlrBackend(false, `WebGPU error → WASM`);
+        }
       }
 
       if (this.inferenceActive && token === this.inferenceLoopToken) {
@@ -575,7 +627,12 @@ class GnmWebApp {
     }
 
     if (!glrPred.valid) {
-      this.diagSigma.textContent = 'lost';
+      const totalMs = performance.now() - frameStart;
+      this.updateFrameRate(totalMs, isStaticImage);
+      this.diagGlrMs.textContent = `${glrPred.inferenceMs.toFixed(1)} ms`;
+      this.diagSigma.textContent = Number.isFinite(glrPred.medianNormalizedSigma)
+        ? `searching (${glrPred.medianNormalizedSigma.toFixed(3)})`
+        : 'searching';
       return;
     }
 
@@ -617,20 +674,23 @@ class GnmWebApp {
       }
     }
 
-    // Update FPS & latency telemetry
     const totalMs = performance.now() - frameStart;
+    this.updateFrameRate(totalMs, isStaticImage);
+    this.diagGlrMs.textContent = `${glrPred.inferenceMs.toFixed(1)} ms`;
+    this.diagFitMs.textContent = `${fit.fitMs.toFixed(2)} ms`;
+    this.diagMapMs.textContent = `${mapped.mapMs.toFixed(2)} ms`;
+    this.diagSigma.textContent = glrPred.medianNormalizedSigma.toFixed(4);
+    this.diagStatus.textContent = 'Tracking';
+  }
+
+  private updateFrameRate(totalMs: number, isStaticImage: boolean): void {
     const now = performance.now();
     this.frameTimes.push(now);
     while (this.frameTimes.length > 0 && now - this.frameTimes[0] > 1000) {
       this.frameTimes.shift();
     }
-
     this.fpsReadout.textContent = isStaticImage ? 'static' : `${this.frameTimes.length} fps`;
     this.latencyReadout.textContent = `${totalMs.toFixed(1)} ms`;
-    this.diagGlrMs.textContent = `${glrPred.inferenceMs.toFixed(1)} ms`;
-    this.diagFitMs.textContent = `${fit.fitMs.toFixed(2)} ms`;
-    this.diagMapMs.textContent = `${mapped.mapMs.toFixed(2)} ms`;
-    this.diagSigma.textContent = glrPred.medianNormalizedSigma.toFixed(4);
   }
 }
 

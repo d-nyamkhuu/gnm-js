@@ -37,16 +37,13 @@ export class OpenXRExpressionMapper {
     try {
       outputs = await this.model.run([inputTensor]);
       const outTensor = outputs[0];
-      const hostOut =
-        outTensor.accelerator === 'wasm' ? outTensor : await outTensor.moveTo('wasm');
-      const raw = hostOut.toTypedArray() as Float32Array;
+      const raw = (await outTensor.data()) as Float32Array;
 
       for (let i = 0; i < OPENXR_BLENDSHAPE_COUNT; i++) {
         const v = raw[i];
         this.outputBuffer[i] = v < 0 ? 0 : v > 1 ? 1 : v;
       }
 
-      if (hostOut !== outTensor) hostOut.delete();
       return { weights: this.outputBuffer, mapMs: performance.now() - t0 };
     } finally {
       if (outputs) {

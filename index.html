@@ -159,6 +159,10 @@
               <span>Lock tracking (manual rig mode)</span>
               <input id="chk-manual-mode" type="checkbox" />
             </label>
+            <label class="toggle-row">
+              <span>Force CPU WASM backend (no WebGPU)</span>
+              <input id="chk-force-wasm" type="checkbox" />
+            </label>
           </div>
 
           <div class="control-group">
@@ -203,6 +207,7 @@
               <div class="diag-row"><dt>3D Fitter</dt><dd id="diag-fit-ms" class="mono-stat">—</dd></div>
               <div class="diag-row"><dt>OpenXR Mapper</dt><dd id="diag-map-ms" class="mono-stat">—</dd></div>
               <div class="diag-row"><dt>Median Sigma</dt><dd id="diag-sigma" class="mono-stat">—</dd></div>
+              <div class="diag-row"><dt>Status</dt><dd id="diag-status" class="mono-stat">OK</dd></div>
             </dl>
           </div>
         </div>

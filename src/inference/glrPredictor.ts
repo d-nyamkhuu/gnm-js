@@ -36,7 +36,11 @@ const GLR_INPUT_SIZE = 448;
 const GLR_NUM_LANDMARKS = 729;
 const GLR_EXPANSION = 0.2;
 /** Normalized sigma threshold above which we consider face tracking lost. */
-const LOST_TRACK_SIGMA_THRESHOLD = 0.085;
+const LOST_TRACK_SIGMA_THRESHOLD = 0.11;
+/** Relaxed threshold during initial bootstrap to allow zooming onto smaller faces. */
+const BOOTSTRAP_REFINE_SIGMA_THRESHOLD = 0.28;
+
+export type GlrBackendLabel = 'WebGPU FP16' | 'WebGPU FP32' | 'WebGPU + WASM' | 'WASM XNNPACK';
 
 /**
  * Browser-side runner for Google's GLR v4 (`glr_head_small` / ViT Edge XXS)
@@ -46,6 +50,8 @@ export class GlrPredictor {
   private readonly model: CompiledModel;
   readonly accelerator: ActiveAccelerator;
   readonly fullyAccelerated: boolean;
+  readonly backendLabel: GlrBackendLabel;
+  readonly fallbackReason: string | null;
 
   private readonly inputKey: string;
   private readonly coordsKey: string;
@@ -67,18 +73,26 @@ export class GlrPredictor {
   private constructor(
     model: CompiledModel,
     accelerator: ActiveAccelerator,
-    fullyAccelerated: boolean
+    fullyAccelerated: boolean,
+    backendLabel: GlrBackendLabel,
+    fallbackReason: string | null
   ) {
     this.model = model;
     this.accelerator = accelerator;
     this.fullyAccelerated = fullyAccelerated;
+    this.backendLabel = backendLabel;
+    this.fallbackReason = fallbackReason;
 
     const inputs = model.getInputDetails();
     const outputs = model.getOutputDetails();
     this.inputKey = inputs[0]?.name ?? 'image';
 
-    const coordOut = outputs.find((o) => o.name.includes('pixel') || o.shape[o.shape.length - 1] === 2);
-    const varOut = outputs.find((o) => o.name.includes('var') || o.shape[o.shape.length - 1] === 1);
+    const coordOut = outputs.find(
+      (o) => o.name.includes('pixel') || o.shape[o.shape.length - 1] === 2
+    );
+    const varOut = outputs.find(
+      (o) => o.name.includes('var') || o.shape[o.shape.length - 1] === 1
+    );
     this.coordsKey = coordOut?.name ?? outputs[0]?.name ?? 'landmarks_pixel';
     this.varKey = varOut?.name ?? outputs[1]?.name ?? 'landmarks_variances';
 
@@ -100,9 +114,80 @@ export class GlrPredictor {
     }
   }
 
+  /**
+   * Compiles GLR and runs a real 1-frame warmup self-test across a 3-tier
+   * fallback chain (`WebGPU FP16` -> `WebGPU FP32` -> `WASM XNNPACK`) so mobile
+   * browsers with partial/buggy WebGPU implementations automatically land on a
+   * verified working backend.
+   */
   static async create(modelBytes: Uint8Array, preferWebGpu = true): Promise<GlrPredictor> {
-    const compiled = await compileTfliteModel(modelBytes, { preferWebGpu, fp16Gpu: true });
-    return new GlrPredictor(compiled.model, compiled.accelerator, compiled.fullyAccelerated);
+    const attempts: Array<{ preferWebGpu: boolean; fp16Gpu: boolean; label: GlrBackendLabel }> =
+      preferWebGpu
+        ? [
+            { preferWebGpu: true, fp16Gpu: true, label: 'WebGPU FP16' },
+            { preferWebGpu: true, fp16Gpu: false, label: 'WebGPU FP32' },
+            { preferWebGpu: false, fp16Gpu: false, label: 'WASM XNNPACK' },
+          ]
+        : [{ preferWebGpu: false, fp16Gpu: false, label: 'WASM XNNPACK' }];
+
+    let lastError: string | null = null;
+    const triedKeys = new Set<string>();
+
+    for (const attempt of attempts) {
+      const compiled = await compileTfliteModel(modelBytes, {
+        preferWebGpu: attempt.preferWebGpu,
+        fp16Gpu: attempt.fp16Gpu,
+      });
+
+      const actualKey = `${compiled.accelerator}:${attempt.fp16Gpu}`;
+      if (triedKeys.has(actualKey)) {
+        if (!compiled.model.deleted) compiled.model.delete();
+        continue;
+      }
+      triedKeys.add(actualKey);
+
+      const resolvedLabel: GlrBackendLabel =
+        compiled.accelerator === 'wasm'
+          ? 'WASM XNNPACK'
+          : compiled.fullyAccelerated
+            ? attempt.label
+            : 'WebGPU + WASM';
+
+      const candidate = new GlrPredictor(
+        compiled.model,
+        compiled.accelerator,
+        compiled.fullyAccelerated,
+        resolvedLabel,
+        lastError
+      );
+
+      try {
+        await candidate.runWarmupSelfTest();
+        return candidate;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`[GLR] Backend ${resolvedLabel} failed warmup self-test:`, err);
+        lastError = `${resolvedLabel}: ${msg}`;
+        candidate.dispose();
+      }
+    }
+
+    throw new Error(`GLR failed on all backends. Last error: ${lastError ?? 'unknown'}`);
+  }
+
+  /**
+   * Executes one real forward pass + output readback on neutral gray input to
+   * verify that the compiled accelerator works end-to-end on this device.
+   */
+  private async runWarmupSelfTest(): Promise<void> {
+    this.rgbBuffer.fill(128);
+    const { coords, vars } = await this.executeRaw(this.rgbBuffer);
+    if (coords.length < GLR_NUM_LANDMARKS * 2 || vars.length < GLR_NUM_LANDMARKS) {
+      throw new Error(`Unexpected GLR output sizes: coords=${coords.length}, vars=${vars.length}`);
+    }
+    if (!Number.isFinite(coords[0]) || !Number.isFinite(vars[0])) {
+      throw new Error('GLR warmup produced non-finite values');
+    }
   }
 
   resetTracking(): void {
@@ -111,7 +196,7 @@ export class GlrPredictor {
   }
 
   /**
-   * Runs one tracked frame (or 2-step bootstrap refinement when acquiring a face).
+   * Runs one tracked frame (or multi-step bootstrap refinement when acquiring a face).
    */
   async predictFrame(
     source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
@@ -131,17 +216,40 @@ export class GlrPredictor {
 
     let pred = await this.runSinglePass(source, srcWidth, srcHeight, roi);
 
-    // On bootstrap (first frame or static image), do one refinement pass centered on predicted landmarks
-    if (isBootstrap && pred.valid) {
-      const refined = buildRoiFromLandmarks(
-        this.imageCoords,
-        GLR_NUM_LANDMARKS,
-        GLR_INPUT_SIZE,
-        GLR_EXPANSION
-      );
-      if (refined) {
-        roi = refined;
-        pred = await this.runSinglePass(source, srcWidth, srcHeight, roi);
+    // On bootstrap: even if initial full-frame crop is coarse (e.g. arm's-length selfie),
+    // refine onto predicted landmarks if rough confidence is reasonable.
+    if (isBootstrap) {
+      if (pred.medianNormalizedSigma >= BOOTSTRAP_REFINE_SIGMA_THRESHOLD) {
+        // Retry with an upper-center zoomed portrait ROI (common mobile selfie framing)
+        const side = Math.min(srcWidth, srcHeight) * 0.62;
+        const zoomedRoi: CropRoi = {
+          source: {
+            x: srcWidth * 0.5 - side * 0.5,
+            y: srcHeight * 0.38 - side * 0.5,
+            width: side,
+            height: side,
+          },
+          destSize: GLR_INPUT_SIZE,
+          scale: GLR_INPUT_SIZE / side,
+        };
+        const zoomedPred = await this.runSinglePass(source, srcWidth, srcHeight, zoomedRoi);
+        if (zoomedPred.medianNormalizedSigma < pred.medianNormalizedSigma) {
+          roi = zoomedRoi;
+          pred = zoomedPred;
+        }
+      }
+
+      if (pred.medianNormalizedSigma < BOOTSTRAP_REFINE_SIGMA_THRESHOLD) {
+        const refined = buildRoiFromLandmarks(
+          this.imageCoords,
+          GLR_NUM_LANDMARKS,
+          GLR_INPUT_SIZE,
+          GLR_EXPANSION
+        );
+        if (refined) {
+          roi = refined;
+          pred = await this.runSinglePass(source, srcWidth, srcHeight, roi);
+        }
       }
     }
 
@@ -153,7 +261,6 @@ export class GlrPredictor {
         GLR_EXPANSION
       );
       if (nextRoi) {
-        // Lightly smooth ROI center/size across frames to eliminate crop jitter
         if (this.trackedRoi && !isBootstrap) {
           const a = 0.45;
           const prev = this.trackedRoi.source;
@@ -208,6 +315,44 @@ export class GlrPredictor {
     return buildInitialCenteredRoi(srcWidth, srcHeight, GLR_INPUT_SIZE);
   }
 
+  private async executeRaw(rgb: Uint8Array): Promise<{ coords: Float32Array; vars: Float32Array }> {
+    // Pass HOST_MEMORY tensor directly; LiteRT.js's `ensureInputsOnAccelerator()`
+    // automatically copies it to the exact TensorBufferType required by the compiled graph.
+    const hostInput = new Tensor(rgb, [1, GLR_INPUT_SIZE, GLR_INPUT_SIZE, 3]);
+    let outputs: Record<string, Tensor> | Tensor[] | null = null;
+
+    try {
+      outputs = await this.model.run({ [this.inputKey]: hostInput });
+
+      let coordTensor: Tensor | undefined;
+      let varTensor: Tensor | undefined;
+      if (Array.isArray(outputs)) {
+        coordTensor = outputs[0];
+        varTensor = outputs[1];
+      } else {
+        coordTensor = outputs[this.coordsKey];
+        varTensor = outputs[this.varKey];
+      }
+      if (!coordTensor || !varTensor) {
+        throw new Error(
+          `Unexpected GLR outputs: ${Array.isArray(outputs) ? outputs.length : Object.keys(outputs).join(', ')}`
+        );
+      }
+
+      const rawCoords = (await coordTensor.data()) as Float32Array;
+      const rawVars = (await varTensor.data()) as Float32Array;
+      return { coords: rawCoords, vars: rawVars };
+    } finally {
+      if (outputs) {
+        const list = Array.isArray(outputs) ? outputs : Object.values(outputs);
+        for (const t of list) {
+          if (!t.deleted) t.delete();
+        }
+      }
+      if (!hostInput.deleted) hostInput.delete();
+    }
+  }
+
   private async runSinglePass(
     source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
     srcWidth: number,
@@ -224,95 +369,55 @@ export class GlrPredictor {
       this.rgbBuffer
     );
 
-    const hostInput = new Tensor(this.rgbBuffer, [1, GLR_INPUT_SIZE, GLR_INPUT_SIZE, 3]);
-    let modelInput: Tensor = hostInput;
-    let outputs: Record<string, Tensor> | Tensor[] | null = null;
+    const { coords: rawCoords, vars: rawVars } = await this.executeRaw(this.rgbBuffer);
 
-    try {
-      if (this.accelerator === 'webgpu') {
-        try {
-          modelInput = await hostInput.moveTo('webgpu');
-        } catch {
-          modelInput = hostInput;
-        }
+    this.roiCoords.set(rawCoords.subarray(0, GLR_NUM_LANDMARKS * 2));
+    mapRoiToImageCoords(this.roiCoords, roi, this.imageCoords);
+
+    const invRoiScale = 1.0 / roi.scale;
+    const invDestSize = 1.0 / GLR_INPUT_SIZE;
+    let inFrameCount = 0;
+
+    for (let i = 0; i < GLR_NUM_LANDMARKS; i++) {
+      const v = rawVars[i];
+      const sigmaRoi = Math.sqrt(v > 0 ? v : 0);
+      const normSigma = sigmaRoi * invDestSize;
+      this.normalizedSigmas[i] = normSigma;
+      this.imageSigmas[i] = sigmaRoi * invRoiScale;
+
+      const ix = this.imageCoords[i * 2];
+      const iy = this.imageCoords[i * 2 + 1];
+      if (
+        Number.isFinite(ix) &&
+        Number.isFinite(iy) &&
+        ix >= -srcWidth * 0.15 &&
+        ix <= srcWidth * 1.15 &&
+        iy >= -srcHeight * 0.15 &&
+        iy <= srcHeight * 1.15
+      ) {
+        this.sigmaScratch[inFrameCount++] = normSigma;
       }
-
-      outputs = await this.model.run({ [this.inputKey]: modelInput });
-
-      const coordTensor = outputs[this.coordsKey];
-      const varTensor = outputs[this.varKey];
-      if (!coordTensor || !varTensor) {
-        throw new Error(`Unexpected GLR outputs: ${Object.keys(outputs).join(', ')}`);
-      }
-
-      const coordHost =
-        coordTensor.accelerator === 'wasm' ? coordTensor : await coordTensor.moveTo('wasm');
-      const varHost =
-        varTensor.accelerator === 'wasm' ? varTensor : await varTensor.moveTo('wasm');
-
-      const rawCoords = coordHost.toTypedArray() as Float32Array;
-      const rawVars = varHost.toTypedArray() as Float32Array;
-
-      this.roiCoords.set(rawCoords.subarray(0, GLR_NUM_LANDMARKS * 2));
-      mapRoiToImageCoords(this.roiCoords, roi, this.imageCoords);
-
-      const invRoiScale = 1.0 / roi.scale;
-      const invDestSize = 1.0 / GLR_INPUT_SIZE;
-      let inFrameCount = 0;
-
-      for (let i = 0; i < GLR_NUM_LANDMARKS; i++) {
-        const v = rawVars[i];
-        const sigmaRoi = Math.sqrt(v > 0 ? v : 0);
-        const normSigma = sigmaRoi * invDestSize;
-        this.normalizedSigmas[i] = normSigma;
-        this.imageSigmas[i] = sigmaRoi * invRoiScale;
-
-        const ix = this.imageCoords[i * 2];
-        const iy = this.imageCoords[i * 2 + 1];
-        if (
-          Number.isFinite(ix) &&
-          Number.isFinite(iy) &&
-          ix >= -srcWidth * 0.1 &&
-          ix <= srcWidth * 1.1 &&
-          iy >= -srcHeight * 0.1 &&
-          iy <= srcHeight * 1.1
-        ) {
-          this.sigmaScratch[inFrameCount++] = normSigma;
-        }
-      }
-
-      if (coordHost !== coordTensor) coordHost.delete();
-      if (varHost !== varTensor) varHost.delete();
-
-      let medianSigma = Infinity;
-      if (inFrameCount >= 100) {
-        const slice = this.sigmaScratch.subarray(0, inFrameCount);
-        slice.sort();
-        medianSigma = slice[inFrameCount >>> 1];
-      }
-
-      const valid = Number.isFinite(medianSigma) && medianSigma < LOST_TRACK_SIGMA_THRESHOLD;
-
-      return {
-        imageCoords: this.imageCoords,
-        roiCoords: this.roiCoords,
-        imageSigmas: this.imageSigmas,
-        normalizedSigmas: this.normalizedSigmas,
-        medianNormalizedSigma: medianSigma,
-        roi,
-        valid,
-        inferenceMs: 0,
-      };
-    } finally {
-      if (outputs) {
-        const list = Array.isArray(outputs) ? outputs : Object.values(outputs);
-        for (const t of list) {
-          if (!t.deleted) t.delete();
-        }
-      }
-      if (!modelInput.deleted) modelInput.delete();
-      if (modelInput !== hostInput && !hostInput.deleted) hostInput.delete();
     }
+
+    let medianSigma = Infinity;
+    if (inFrameCount >= 80) {
+      const slice = this.sigmaScratch.subarray(0, inFrameCount);
+      slice.sort();
+      medianSigma = slice[inFrameCount >>> 1];
+    }
+
+    const valid = Number.isFinite(medianSigma) && medianSigma < LOST_TRACK_SIGMA_THRESHOLD;
+
+    return {
+      imageCoords: this.imageCoords,
+      roiCoords: this.roiCoords,
+      imageSigmas: this.imageSigmas,
+      normalizedSigmas: this.normalizedSigmas,
+      medianNormalizedSigma: medianSigma,
+      roi,
+      valid,
+      inferenceMs: 0,
+    };
   }
 
   dispose(): void {
