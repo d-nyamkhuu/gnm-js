@@ -19,6 +19,8 @@
 
 # production
 /build
+/dist
+/public/wasm/litert
 
 # misc
 .DS_Store

@@ -1,0 +1,22 @@
+{
+  "name": "gnm-js",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Real-time client-side Google GNM Head Prediction and OpenXR 3D Avatar manipulation in the browser via LiteRT.js and Three.js",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@litertjs/core": "^2.6.0",
+    "three": "^0.176.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.176.0",
+    "typescript": "^5.8.0",
+    "vite": "^6.3.0"
+  }
+}

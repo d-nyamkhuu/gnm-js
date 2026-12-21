@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0d0f12" />
+    <meta
+      name="description"
+      content="Real-time client-side Google GNM Head Prediction and OpenXR 3D Avatar manipulation on mobile and desktop browsers with zero backend."
+    />
+    <title>GNM-JS — Real-Time OpenXR Avatar Studio</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2316191f'/%3E%3Ccircle cx='16' cy='16' r='8' fill='none' stroke='%23e4c087' stroke-width='2.5'/%3E%3Ccircle cx='13' cy='14.5' r='1.3' fill='%23e4c087'/%3E%3Ccircle cx='19' cy='14.5' r='1.3' fill='%23e4c087'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <!-- Full-bleed 3D OpenXR Avatar Stage -->
+      <main class="stage-container" aria-label="3D OpenXR Avatar Viewport">
+        <canvas id="avatar-canvas" class="avatar-canvas"></canvas>
+
+        <!-- Minimal Top Bar -->
+        <header class="top-bar">
+          <div class="brand-block">
+            <h1 class="brand-title">GNM-JS</h1>
+            <span id="runtime-badge" class="runtime-badge">Initializing…</span>
+          </div>
+
+          <div class="telemetry-strip" aria-live="polite">
+            <span id="fps-readout" class="mono-stat">-- fps</span>
+            <span class="stat-sep">·</span>
+            <span id="latency-readout" class="mono-stat">-- ms</span>
+          </div>
+        </header>
+
+        <!-- Camera / Media PiP Preview + 729-Landmark Overlay -->
+        <aside id="pip-container" class="pip-container" aria-label="Camera Feed and 729 Landmarks">
+          <video
+            id="source-video"
+            class="pip-media"
+            playsinline
+            muted
+            autoplay
+          ></video>
+          <img id="source-image" class="pip-media hidden" alt="Test face input" />
+          <canvas id="landmark-overlay" class="pip-overlay"></canvas>
+          <div id="pip-status" class="pip-status">No input active</div>
+          <button
+            id="btn-pip-toggle"
+            class="pip-collapse-btn"
+            type="button"
+            title="Toggle camera preview size"
+            aria-label="Toggle camera preview size"
+          >
+            ⤢
+          </button>
+        </aside>
+
+        <!-- Model Loading / Progress Overlay (Non-blocking once ready) -->
+        <section id="loader-banner" class="loader-banner" aria-live="polite">
+          <div class="loader-header">
+            <span id="loader-title" class="loader-title">Preparing GNM v4 models…</span>
+            <span id="loader-percent" class="mono-stat">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="loader-bar" class="progress-fill" style="width: 0%"></div>
+          </div>
+          <p id="loader-detail" class="loader-detail">
+            100% on-device via LiteRT.js · cached locally after first load
+          </p>
+        </section>
+
+        <!-- Bottom Floating Control Dock (Mobile Thumb-First) -->
+        <nav class="control-dock" aria-label="Primary Controls">
+          <div class="dock-row dock-avatars" role="group" aria-label="Select OpenXR Avatar">
+            <button class="avatar-chip active" data-avatar="avatar1.glb" type="button">Avatar 1</button>
+            <button class="avatar-chip" data-avatar="avatar2.glb" type="button">Avatar 2</button>
+            <button class="avatar-chip" data-avatar="avatar3.glb" type="button">Avatar 3</button>
+            <button class="avatar-chip" data-avatar="avatar4.glb" type="button">Avatar 4</button>
+            <label class="avatar-chip upload-chip" title="Load custom OpenXR .glb avatar">
+              + GLB
+              <input id="input-custom-glb" type="file" accept=".glb,.gltf" hidden />
+            </label>
+          </div>
+
+          <div class="dock-row dock-actions">
+            <button id="btn-camera" class="action-btn primary" type="button">
+              <span class="btn-icon">●</span>
+              <span id="btn-camera-label">Start Camera</span>
+            </button>
+            <button id="btn-flip-camera" class="action-btn icon-only" type="button" title="Switch Front/Rear Camera" aria-label="Switch Camera">
+              ↺
+            </button>
+            <button id="btn-sample-video" class="action-btn" type="button" title="Run inference on bundled GNM sample clip">
+              Demo Clip
+            </button>
+            <label class="action-btn" title="Run inference on an image or video file">
+              Media
+              <input id="input-media" type="file" accept="image/*,video/*" hidden />
+            </label>
+            <button id="btn-calibrate" class="action-btn" type="button" title="Anchor neutral head & gaze pose">
+              Zero Pose
+            </button>
+            <button id="btn-drawer" class="action-btn" type="button" aria-expanded="false" aria-controls="controls-drawer">
+              Controls
+            </button>
+          </div>
+        </nav>
+      </main>
+
+      <!-- Collapsible Studio Inspector & Manual OpenXR Rig Drawer -->
+      <aside id="controls-drawer" class="controls-drawer" aria-hidden="true">
+        <div class="drawer-header">
+          <div class="drawer-tabs" role="tablist">
+            <button class="tab-btn active" data-tab="tracking" role="tab" aria-selected="true" type="button">
+              Pipeline
+            </button>
+            <button class="tab-btn" data-tab="rig" role="tab" aria-selected="false" type="button">
+              OpenXR Rig
+            </button>
+          </div>
+          <button id="btn-close-drawer" class="close-btn" type="button" aria-label="Close panel">
+            ✕
+          </button>
+        </div>
+
+        <!-- Tab 1: Tracking & Pipeline Controls -->
+        <div id="tab-tracking" class="drawer-panel active" role="tabpanel">
+          <div class="control-group">
+            <h2 class="group-label">Tracking Settings</h2>
+            <label class="toggle-row">
+              <span>Mirror avatar &amp; camera</span>
+              <input id="chk-mirror" type="checkbox" checked />
+            </label>
+            <label class="toggle-row">
+              <span>729-landmark wireframe overlay</span>
+              <input id="chk-landmarks" type="checkbox" checked />
+            </label>
+            <label class="toggle-row">
+              <span>OpenXR signal postprocessing</span>
+              <input id="chk-postprocess" type="checkbox" checked />
+            </label>
+            <label class="toggle-row">
+              <span>Online face identity calibration</span>
+              <input id="chk-identity" type="checkbox" checked />
+            </label>
+            <label class="toggle-row">
+              <span>Lock tracking (manual rig mode)</span>
+              <input id="chk-manual-mode" type="checkbox" />
+            </label>
+          </div>
+
+          <div class="control-group">
+            <h2 class="group-label">Smoothing &amp; Sensitivity</h2>
+            <label class="slider-row">
+              <div class="slider-meta">
+                <span>Temporal smoothing</span>
+                <span id="val-smoothing" class="mono-stat">0.35</span>
+              </div>
+              <input id="rng-smoothing" type="range" min="0" max="0.85" step="0.05" value="0.35" />
+            </label>
+            <label class="slider-row">
+              <div class="slider-meta">
+                <span>Expression gain</span>
+                <span id="val-gain" class="mono-stat">1.00×</span>
+              </div>
+              <input id="rng-gain" type="range" min="0.5" max="1.8" step="0.05" value="1.0" />
+            </label>
+          </div>
+
+          <div class="control-group">
+            <h2 class="group-label">Bundled Test Inputs</h2>
+            <div class="sample-grid">
+              <button class="sample-btn" data-sample-type="video" data-sample-src="./samples/clip_01.mp4" type="button">
+                Smile &amp; Tongue Clip
+              </button>
+              <button class="sample-btn" data-sample-type="image" data-sample-src="./samples/image_01.jpg" type="button">
+                Portrait Frame 1
+              </button>
+              <button class="sample-btn" data-sample-type="image" data-sample-src="./samples/image_03.jpg" type="button">
+                Portrait Frame 2
+              </button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <h2 class="group-label">Diagnostics</h2>
+            <dl class="diag-list">
+              <div class="diag-row"><dt>GLR Backend</dt><dd id="diag-glr" class="mono-stat">—</dd></div>
+              <div class="diag-row"><dt>Mapper Backend</dt><dd id="diag-mapper" class="mono-stat">—</dd></div>
+              <div class="diag-row"><dt>GLR Inference</dt><dd id="diag-glr-ms" class="mono-stat">—</dd></div>
+              <div class="diag-row"><dt>3D Fitter</dt><dd id="diag-fit-ms" class="mono-stat">—</dd></div>
+              <div class="diag-row"><dt>OpenXR Mapper</dt><dd id="diag-map-ms" class="mono-stat">—</dd></div>
+              <div class="diag-row"><dt>Median Sigma</dt><dd id="diag-sigma" class="mono-stat">—</dd></div>
+            </dl>
+          </div>
+        </div>
+
+        <!-- Tab 2: Manual OpenXR Blendshape & Pose Controls -->
+        <div id="tab-rig" class="drawer-panel" role="tabpanel">
+          <div class="control-group">
+            <div class="group-header-row">
+              <h2 class="group-label">Quick Expression Presets</h2>
+              <button id="btn-reset-rig" class="text-btn" type="button">Reset All</button>
+            </div>
+            <div class="preset-grid">
+              <button class="preset-btn" data-preset="neutral" type="button">Neutral</button>
+              <button class="preset-btn" data-preset="smile" type="button">Smile</button>
+              <button class="preset-btn" data-preset="surprise" type="button">Surprise</button>
+              <button class="preset-btn" data-preset="wink" type="button">Wink</button>
+              <button class="preset-btn" data-preset="tongue" type="button">Tongue Out</button>
+              <button class="preset-btn" data-preset="frown" type="button">Frown</button>
+            </div>
+          </div>
+
+          <div class="control-group">
+            <h2 class="group-label">Head &amp; Eye Gaze Pose</h2>
+            <label class="slider-row">
+              <div class="slider-meta"><span>Head Yaw</span><span id="val-head-yaw" class="mono-stat">0°</span></div>
+              <input id="rng-head-yaw" type="range" min="-45" max="45" step="1" value="0" />
+            </label>
+            <label class="slider-row">
+              <div class="slider-meta"><span>Head Pitch</span><span id="val-head-pitch" class="mono-stat">0°</span></div>
+              <input id="rng-head-pitch" type="range" min="-35" max="35" step="1" value="0" />
+            </label>
+            <label class="slider-row">
+              <div class="slider-meta"><span>Head Roll</span><span id="val-head-roll" class="mono-stat">0°</span></div>
+              <input id="rng-head-roll" type="range" min="-35" max="35" step="1" value="0" />
+            </label>
+            <label class="slider-row">
+              <div class="slider-meta"><span>Eye Gaze Yaw</span><span id="val-eye-yaw" class="mono-stat">0°</span></div>
+              <input id="rng-eye-yaw" type="range" min="-28" max="28" step="1" value="0" />
+            </label>
+            <label class="slider-row">
+              <div class="slider-meta"><span>Eye Gaze Pitch</span><span id="val-eye-pitch" class="mono-stat">0°</span></div>
+              <input id="rng-eye-pitch" type="range" min="-16" max="16" step="1" value="0" />
+            </label>
+          </div>
+
+          <div class="control-group">
+            <div class="group-header-row">
+              <h2 class="group-label">68 OpenXR Blendshapes</h2>
+              <input
+                id="input-blendshape-filter"
+                class="filter-input"
+                type="search"
+                placeholder="Filter channels…"
+                aria-label="Filter OpenXR blendshapes"
+              />
+            </div>
+            <div id="blendshape-sliders" class="blendshape-list"></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
