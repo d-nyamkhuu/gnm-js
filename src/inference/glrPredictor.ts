@@ -115,17 +115,23 @@ export class GlrPredictor {
   }
 
   /**
-   * Compiles GLR and runs a real 1-frame warmup self-test across a 3-tier
-   * fallback chain (`WebGPU FP16` -> `WebGPU FP32` -> `WASM XNNPACK`) so mobile
-   * browsers with partial/buggy WebGPU implementations automatically land on a
-   * verified working backend.
+   * Compiles GLR and runs a real-face accuracy self-test across a 3-tier
+   * fallback chain (`WebGPU FP32` -> `WebGPU FP16` -> `WASM XNNPACK`).
+   *
+   * Testing against a real portrait verifies that the GPU backend does not
+   * silently overflow ViT activations/variances into NaN or garbage (a common
+   * issue with FP16 ViTs on mobile GPUs).
    */
-  static async create(modelBytes: Uint8Array, preferWebGpu = true): Promise<GlrPredictor> {
+  static async create(
+    modelBytes: Uint8Array,
+    preferWebGpu = true,
+    validationImage?: HTMLImageElement | null
+  ): Promise<GlrPredictor> {
     const attempts: Array<{ preferWebGpu: boolean; fp16Gpu: boolean; label: GlrBackendLabel }> =
       preferWebGpu
         ? [
-            { preferWebGpu: true, fp16Gpu: true, label: 'WebGPU FP16' },
             { preferWebGpu: true, fp16Gpu: false, label: 'WebGPU FP32' },
+            { preferWebGpu: true, fp16Gpu: true, label: 'WebGPU FP16' },
             { preferWebGpu: false, fp16Gpu: false, label: 'WASM XNNPACK' },
           ]
         : [{ preferWebGpu: false, fp16Gpu: false, label: 'WASM XNNPACK' }];
@@ -162,11 +168,11 @@ export class GlrPredictor {
       );
 
       try {
-        await candidate.runWarmupSelfTest();
+        await candidate.runWarmupSelfTest(validationImage);
         return candidate;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        console.warn(`[GLR] Backend ${resolvedLabel} failed warmup self-test:`, err);
+        console.warn(`[GLR] Backend ${resolvedLabel} failed self-test:`, err);
         lastError = `${resolvedLabel}: ${msg}`;
         candidate.dispose();
       }
@@ -176,17 +182,65 @@ export class GlrPredictor {
   }
 
   /**
-   * Executes one real forward pass + output readback on neutral gray input to
-   * verify that the compiled accelerator works end-to-end on this device.
+   * Executes one real forward pass + accuracy check so broken or overflowing
+   * GPU backends are caught immediately instead of producing silent `lost` tracking.
    */
-  private async runWarmupSelfTest(): Promise<void> {
-    this.rgbBuffer.fill(128);
+  private async runWarmupSelfTest(validationImage?: HTMLImageElement | null): Promise<void> {
+    if (validationImage && validationImage.naturalWidth > 0 && validationImage.naturalHeight > 0) {
+      const roi = buildInitialCenteredRoi(
+        validationImage.naturalWidth,
+        validationImage.naturalHeight,
+        GLR_INPUT_SIZE
+      );
+      extractRoiRgbUint8(
+        validationImage,
+        validationImage.naturalWidth,
+        validationImage.naturalHeight,
+        roi,
+        this.scratchCanvas,
+        this.scratchCtx,
+        this.rgbBuffer
+      );
+    } else {
+      this.rgbBuffer.fill(128);
+    }
+
     const { coords, vars } = await this.executeRaw(this.rgbBuffer);
     if (coords.length < GLR_NUM_LANDMARKS * 2 || vars.length < GLR_NUM_LANDMARKS) {
-      throw new Error(`Unexpected GLR output sizes: coords=${coords.length}, vars=${vars.length}`);
+      throw new Error(`Unexpected output sizes: coords=${coords.length}, vars=${vars.length}`);
     }
-    if (!Number.isFinite(coords[0]) || !Number.isFinite(vars[0])) {
-      throw new Error('GLR warmup produced non-finite values');
+
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    let validCount = 0;
+    for (let i = 0; i < GLR_NUM_LANDMARKS; i++) {
+      const x = coords[i * 2];
+      const y = coords[i * 2 + 1];
+      const v = vars[i];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(v) || v < 0) {
+        continue;
+      }
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      this.sigmaScratch[validCount++] = Math.sqrt(v) / GLR_INPUT_SIZE;
+    }
+
+    if (validCount < GLR_NUM_LANDMARKS * 0.9) {
+      throw new Error(`NaN/non-finite outputs (${validCount}/${GLR_NUM_LANDMARKS} valid)`);
+    }
+
+    const spanX = maxX - minX;
+    const spanY = maxY - minY;
+    if (spanX < 40 || spanY < 40 || spanX > 600 || spanY > 600) {
+      throw new Error(`Degenerate landmark span (${spanX.toFixed(1)}x${spanY.toFixed(1)} px)`);
+    }
+
+    const slice = this.sigmaScratch.subarray(0, validCount);
+    slice.sort();
+    const medianSigma = slice[validCount >>> 1];
+    if (validationImage && medianSigma > 0.08) {
+      throw new Error(`High face self-test sigma (${medianSigma.toFixed(4)})`);
     }
   }
 

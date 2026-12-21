@@ -148,9 +148,10 @@ class GnmWebApp {
       this.setLoader(
         92,
         'Compiling & testing GLR Edge XXS…',
-        'Verifying WebGPU FP16 / FP32 / WASM execution'
+        'Verifying WebGPU FP32 / FP16 / WASM accuracy'
       );
-      this.glr = await GlrPredictor.create(glrBytes, !this.chkForceWasm.checked);
+      const validationImg = await this.loadValidationImage();
+      this.glr = await GlrPredictor.create(glrBytes, !this.chkForceWasm.checked, validationImg);
       this.updateBackendUi();
 
       this.setLoader(100, 'Ready — 100% on-device', 'Tap Start Camera or Demo Clip to begin');
@@ -167,6 +168,15 @@ class GnmWebApp {
       this.diagStatus.textContent = msg;
       this.setLoader(0, 'Model initialization failed', msg);
     }
+  }
+
+  private loadValidationImage(): Promise<HTMLImageElement | null> {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = './samples/image_01.jpg';
+    });
   }
 
   private updateBackendUi(): void {
@@ -195,8 +205,11 @@ class GnmWebApp {
       this.glr = null;
       old?.dispose();
 
-      const glrBytes = await fetchCachedBinary(HF_MODEL_URLS.glrSmall);
-      this.glr = await GlrPredictor.create(glrBytes, preferWebGpu);
+      const [glrBytes, validationImg] = await Promise.all([
+        fetchCachedBinary(HF_MODEL_URLS.glrSmall),
+        this.loadValidationImage(),
+      ]);
+      this.glr = await GlrPredictor.create(glrBytes, preferWebGpu, validationImg);
       this.updateBackendUi();
       if (reason) this.diagStatus.textContent = reason;
     } catch (err) {
