@@ -167,17 +167,20 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
         else:
             tensor_names[ti] = f"t_{ti}"
 
-    # Graph input is float32 [1, 448, 448, 3] (or [0..255] values matching Op 0 CAST output)
-    # Using float32 directly avoids uint8 WebGPU buffer issues while preserving exact math.
-    in_ti = reader.inputs[0]
-    in_name = "image"
-    tensor_names[in_ti] = in_name
-
-    # Track whether a tensor is currently in NCHW layout (for CNN stem optimization!)
-    # Conv/DWConv stem ops stay in NCHW to eliminate back-to-back NHWC<->NCHW transposes.
+    # Graph input is already ImageNet-normalized NCHW float32 [1, 3, 448, 448],
+    # feeding directly into Op 4 (first Conv2D) with zero NHWC->NCHW transpose or norm overhead.
+    # For FP16 backbone, cast [1, 3, 448, 448] once to FP16 right before Conv 0.
     nchw_cache: dict[str, str] = {}
     nhwc_cache: dict[str, str] = {}
     tensor_is_fp16: set[str] = set()
+
+    if fp16_backbone:
+        nodes.append(helper.make_node("Cast", ["image_nchw"], ["image_nchw_f16"], to=TensorProto.FLOAT16))
+        tensor_is_fp16.add("image_nchw_f16")
+        nchw_cache["t_321"] = "image_nchw_f16"
+        tensor_is_fp16.add("t_321")
+    else:
+        nchw_cache["t_321"] = "image_nchw"
 
     def ensure_const_init(ti: int, cast_fp16: bool = False) -> str:
         arr = const_arrays[ti]
@@ -238,9 +241,11 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
         else:
             raise NotImplementedError(f"Unsupported activation code {act}")
 
-    # Ops 562..576 are the tiny 729-landmark output head & variance exp()*50176 decode:
-    # always keep them in FP32 so variance never overflows FP16 (max 65504).
+    # Ops 562..564 are the final linear coordinate/log-variance heads (kept FP32).
+    # Ops 565..576 (Abs/Min/Sign/LessOrEqual/Where/Exp) run in 0.01ms TypeScript on CPU
+    # so 100% of the ONNX graph consists of pure GPU-native ops for WebGPU Graph Capture!
     FP32_HEAD_START_OP = 562
+    TAIL_STOP_OP = 565
 
     # Pre-detect both LayerNorm patterns used in glr_head_small:
     # Pattern A (10 ops): MEAN(x)->m, SUB(x,m)->d, MUL(d,d)->sq, MEAN(sq)->v, ADD(v,eps)->ve,
@@ -248,10 +253,11 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
     # Pattern B (13 ops): MUL(x,x)->x2, MEAN(x)->m, MEAN(x2)->m2, MUL(m,m)->m_sq, SUB_RELU(m2,m_sq)->v,
     #                     RESHAPE(m)->mr, SUB(x,mr)->d, ADD(v,eps)->ve, RESHAPE(ve)->vr, RSQRT(vr)->is,
     #                     MUL(is,gamma)->sg, MUL(d,sg)->n, ADD(n,beta)->out
-    # Precompute consumer counts/indices so we never fuse a block whose intermediates are shared
     ops_list = reader.ops
     consumers: dict[int, set[int]] = {}
     for oi, op in enumerate(ops_list):
+        if oi < 4 or oi >= TAIL_STOP_OP:
+            continue
         for ti in reader.ivec(op, 1):
             if ti >= 0:
                 consumers.setdefault(ti, set()).add(oi)
@@ -266,9 +272,9 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
 
     ln_starts: dict[int, tuple[int, float, int, int, int]] = {}
     ln_skip: set[int] = set()
-    i = 0
-    while i < len(ops_list):
-        if i + 9 < len(ops_list):
+    i = 4
+    while i < TAIL_STOP_OP:
+        if i + 9 < TAIL_STOP_OP:
             codes10 = [reader.op_code(ops_list[i + k]) for k in range(10)]
             if codes10 == [40, 41, 18, 40, 0, 22, 76, 18, 18, 0] and intermediates_private(i, 10):
                 ins0 = reader.ivec(ops_list[i], 1)
@@ -285,7 +291,7 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
                         ln_skip.add(i + k)
                     i += 10
                     continue
-        if i + 12 < len(ops_list):
+        if i + 12 < TAIL_STOP_OP:
             codes13 = [reader.op_code(ops_list[i + k]) for k in range(13)]
             if (
                 codes13 == [18, 40, 40, 18, 41, 22, 41, 0, 22, 76, 18, 18, 0]
@@ -313,11 +319,12 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
         i += 1
     print(f"  Detected and fused {len(ln_starts)} LayerNormalization blocks")
 
-    for op_idx, op in enumerate(ops_list):
+    for op_idx in range(4, TAIL_STOP_OP):
         if op_idx in ln_skip:
             continue
+        op = ops_list[op_idx]
 
-        use_fp16 = fp16_backbone and (op_idx >= 1) and (op_idx < FP32_HEAD_START_OP)
+        use_fp16 = fp16_backbone and (op_idx < FP32_HEAD_START_OP)
 
         if op_idx in ln_starts:
             x_ti, eps_val, gamma_ti, beta_ti, ln_out_ti = ln_starts[op_idx]
@@ -353,17 +360,11 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
         out_is_float = reader.tensor_type(out_ti) == TFL_FLOAT32
         out_fp16 = use_fp16 and out_is_float
 
-        if code == 53:  # CAST (Op 0: image uint8 -> float32; input is already float32)
-            x = get_in(ins[0], want_fp16=False)
-            nodes.append(helper.make_node("Identity", [x], [out_name]))
-            continue
-
         if code in (0, 18, 41, 42):  # ADD, MUL, SUB, DIV
             op_type = {0: "Add", 18: "Mul", 41: "Sub", 42: "Div"}[code]
             act = reader.buf[reader.foff(opt, 0)] if (opt and reader.foff(opt, 0)) else ACT_NONE
             a = get_in(ins[0], want_fp16=use_fp16)
             b = get_in(ins[1], want_fp16=use_fp16)
-            # If both operands already have an NCHW counterpart and shapes are 4D, do op in NCHW to avoid roundtrips!
             if (
                 len(reader.tensor_shape(out_ti)) == 4
                 and a in nchw_cache
@@ -403,7 +404,6 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
             x_nhwc = get_in(ins[0], want_fp16=use_fp16)
             x_nchw = to_nchw(x_nhwc, use_fp16)
 
-            # TFLite Conv2D weight is [Cout, Kh, Kw, Cin] -> ONNX [Cout, Cin, Kh, Kw]
             w_arr = np.transpose(const_arrays[ins[1]], (0, 3, 1, 2)).copy()
             if use_fp16:
                 w_arr = w_arr.astype(np.float16)
@@ -417,8 +417,7 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
                 b_name = add_const(next_name(f"b_conv_{ins[2]}"), b_arr)
                 conv_ins.append(b_name)
 
-            in_shape = reader.tensor_shape(ins[0])
-            _, in_h, in_w, _ = in_shape
+            _, in_h, in_w, _ = reader.tensor_shape(ins[0])
             kh, kw = w_arr.shape[2], w_arr.shape[3]
             pads = calc_same_pads(in_h, in_w, kh, kw, sh, sw) if pad_mode == 0 else [0, 0, 0, 0]
 
@@ -456,7 +455,6 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
             x_nhwc = get_in(ins[0], want_fp16=use_fp16)
             x_nchw = to_nchw(x_nhwc, use_fp16)
 
-            # TFLite DWConv weight is [1, Kh, Kw, C] -> ONNX [C, 1, Kh, Kw] with group=C
             w_arr = np.transpose(const_arrays[ins[1]], (3, 0, 1, 2)).copy()
             c_out = w_arr.shape[0]
             if use_fp16:
@@ -497,9 +495,8 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
             to_nhwc(conv_out, out_name, out_fp16)
             continue
 
-        if code == 9:  # FULLY_CONNECTED (all keep_num_dims=1, act=NONE)
+        if code == 9:  # FULLY_CONNECTED
             x = get_in(ins[0], want_fp16=use_fp16)
-            # TFLite weight is [Cout, Cin] -> MatMul expects [Cin, Cout]
             w_arr = np.transpose(const_arrays[ins[1]], (1, 0)).copy()
             if use_fp16:
                 w_arr = w_arr.astype(np.float16)
@@ -604,62 +601,14 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
                 tensor_is_fp16.add(out_name)
             continue
 
-        if code == 101:  # ABS
-            x = get_in(ins[0], want_fp16=use_fp16)
-            nodes.append(helper.make_node("Abs", [x], [out_name]))
-            if out_fp16:
-                tensor_is_fp16.add(out_name)
-            continue
-
-        if code == 57:  # MINIMUM
-            a = get_in(ins[0], want_fp16=use_fp16)
-            b = get_in(ins[1], want_fp16=use_fp16)
-            nodes.append(helper.make_node("Min", [a, b], [out_name]))
-            if out_fp16:
-                tensor_is_fp16.add(out_name)
-            continue
-
-        if code == 158:  # SIGN
-            x = get_in(ins[0], want_fp16=use_fp16)
-            nodes.append(helper.make_node("Sign", [x], [out_name]))
-            if out_fp16:
-                tensor_is_fp16.add(out_name)
-            continue
-
-        if code == 63:  # LESS_EQUAL
-            a = get_in(ins[0], want_fp16=use_fp16)
-            b = get_in(ins[1], want_fp16=use_fp16)
-            nodes.append(helper.make_node("LessOrEqual", [a, b], [out_name]))
-            continue
-
-        if code == 64:  # SELECT
-            cond = get_in(ins[0], want_fp16=False)
-            a = get_in(ins[1], want_fp16=use_fp16)
-            b = get_in(ins[2], want_fp16=use_fp16)
-            nodes.append(helper.make_node("Where", [cond, a, b], [out_name]))
-            if out_fp16:
-                tensor_is_fp16.add(out_name)
-            continue
-
-        if code == 47:  # EXP
-            x = get_in(ins[0], want_fp16=use_fp16)
-            nodes.append(helper.make_node("Exp", [x], [out_name]))
-            if out_fp16:
-                tensor_is_fp16.add(out_name)
-            continue
-
         raise NotImplementedError(f"Unhandled TFLite op code {code} at op#{op_idx}")
 
-    # Rename outputs to canonical names matching GLR metadata
-    out_coords_ti, out_vars_ti = reader.outputs[0], reader.outputs[1]
-    if reader.tensor_shape(out_coords_ti)[-1] != 2:
-        out_coords_ti, out_vars_ti = out_vars_ti, out_coords_ti
+    # Outputs: t_880 (raw warped coords [1, 729, 2]) and t_879 (raw log variances [1, 729, 1])
+    nodes.append(helper.make_node("Identity", [get_in(880, False)], ["raw_coords"]))
+    nodes.append(helper.make_node("Identity", [get_in(879, False)], ["raw_log_vars"]))
 
-    nodes.append(helper.make_node("Identity", [get_in(out_coords_ti, False)], ["landmarks_pixel"]))
-    nodes.append(helper.make_node("Identity", [get_in(out_vars_ti, False)], ["landmarks_variances"]))
-
-    # Prune dead Transpose nodes (NHWC conversions whose output was never consumed!)
-    used: set[str] = {"landmarks_pixel", "landmarks_variances"}
+    # Prune dead Transpose nodes
+    used: set[str] = {"raw_coords", "raw_log_vars"}
     pruned_rev: list[onnx.NodeProto] = []
     for node in reversed(nodes):
         if any(o in used for o in node.output):
@@ -672,11 +621,11 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
 
     graph = helper.make_graph(
         pruned_nodes,
-        "glr_head_small_v4",
-        inputs=[helper.make_tensor_value_info("image", TensorProto.FLOAT, [1, 448, 448, 3])],
+        "glr_head_small_v4_nchw",
+        inputs=[helper.make_tensor_value_info("image_nchw", TensorProto.FLOAT, [1, 3, 448, 448])],
         outputs=[
-            helper.make_tensor_value_info("landmarks_pixel", TensorProto.FLOAT, [1, 729, 2]),
-            helper.make_tensor_value_info("landmarks_variances", TensorProto.FLOAT, [1, 729, 1]),
+            helper.make_tensor_value_info("raw_coords", TensorProto.FLOAT, [1, 729, 2]),
+            helper.make_tensor_value_info("raw_log_vars", TensorProto.FLOAT, [1, 729, 1]),
         ],
         initializer=used_inits,
     )
@@ -689,6 +638,15 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
     model.ir_version = 10
     onnx.checker.check_model(model)
     return model
+
+
+def decode_raw_glr(raw_coords: np.ndarray, raw_log_vars: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    a = np.abs(raw_coords)
+    clamped = np.minimum(a, 1.9999999)
+    unwarped = np.where(a <= 1.0, raw_coords, np.sign(raw_coords) / (2.0 - clamped))
+    coords = (unwarped + 1.0) * 0.5 * 447.0
+    variances = np.exp(raw_log_vars) * 50176.0
+    return coords, variances
 
 
 def verify_models(tflite_path: Path, onnx_fp32: Path, onnx_fp16: Path, image_paths: list[Path]) -> None:
@@ -706,16 +664,18 @@ def verify_models(tflite_path: Path, onnx_fp32: Path, onnx_fp16: Path, image_pat
     sess32 = ort.InferenceSession(str(onnx_fp32), providers=["CPUExecutionProvider"])
     sess16 = ort.InferenceSession(str(onnx_fp16), providers=["CPUExecutionProvider"])
 
+    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 3, 1, 1)
+    inv_std = np.array([4.366812229156494, 4.464285373687744, 4.44444465637207], dtype=np.float32).reshape(1, 3, 1, 1)
+
     for img_path in image_paths:
         img = Image.open(img_path).convert("RGB")
-        # Centered square crop matching buildInitialCenteredRoi
         w, h = img.size
         side = min(w, h)
         left = (w - side) // 2
         top = (h - side) // 2
         crop = img.crop((left, top, left + side, top + side)).resize((448, 448), Image.BILINEAR)
         arr_u8 = np.asarray(crop, dtype=np.uint8)[None, ...]
-        arr_f32 = arr_u8.astype(np.float32)
+        arr_nchw = (np.transpose(arr_u8.astype(np.float32), (0, 3, 1, 2)) / 255.0 - mean) * inv_std
 
         t0 = time.perf_counter()
         interp.set_tensor(in_det["index"], arr_u8)
@@ -725,11 +685,13 @@ def verify_models(tflite_path: Path, onnx_fp32: Path, onnx_fp16: Path, image_pat
         ref_v = interp.get_tensor(v_idx)
 
         t0 = time.perf_counter()
-        c32, v32 = sess32.run(None, {"image": arr_f32})
+        rc32, rv32 = sess32.run(None, {"image_nchw": arr_nchw})
+        c32, v32 = decode_raw_glr(rc32, rv32)
         t_32 = (time.perf_counter() - t0) * 1000
 
         t0 = time.perf_counter()
-        c16, v16 = sess16.run(None, {"image": arr_f32})
+        rc16, rv16 = sess16.run(None, {"image_nchw": arr_nchw})
+        c16, v16 = decode_raw_glr(rc16, rv16)
         t_16 = (time.perf_counter() - t0) * 1000
 
         ref_sig = float(np.median(np.sqrt(np.maximum(ref_v, 0.0)) / 448.0))

@@ -4,7 +4,7 @@ import {
   buildInitialCenteredRoi,
   buildRoiFromLandmarks,
   buildSquareRoiFromBox,
-  extractRoiRgbUint8,
+  extractRoiNormalizedNchw,
   mapRoiToImageCoords,
 } from './roi';
 
@@ -39,8 +39,8 @@ const BOOTSTRAP_REFINE_SIGMA_THRESHOLD = 0.28;
 
 /**
  * Browser-side runner for Google's GLR v4 (`glr_head_small` / ViT Edge XXS)
- * converted to mixed-precision FP16 ONNX (FP32 decode head) and executed via
- * ONNX Runtime Web (WebGPU FP16 -> Multi-threaded SIMD128 WASM).
+ * converted to NCHW mixed-precision FP16 ONNX and executed via ONNX Runtime Web
+ * (WebGPU FP16 + Graph Capture + Zero-Copy Video Crop -> WebGPU FP16 -> WASM SIMD).
  */
 export class GlrPredictor {
   private readonly ortSession: OrtGlrSession;
@@ -52,7 +52,7 @@ export class GlrPredictor {
 
   private readonly scratchCanvas: HTMLCanvasElement;
   private readonly scratchCtx: CanvasRenderingContext2D;
-  private readonly rgbUint8 = new Uint8Array(GLR_INPUT_SIZE * GLR_INPUT_SIZE * 3);
+  private readonly inputNchw = new Float32Array(3 * GLR_INPUT_SIZE * GLR_INPUT_SIZE);
 
   private readonly imageCoords = new Float32Array(GLR_NUM_LANDMARKS * 2);
   private readonly roiCoords = new Float32Array(GLR_NUM_LANDMARKS * 2);
@@ -95,10 +95,14 @@ export class GlrPredictor {
     }
   }
 
+  get zeroCopyVideoActive(): boolean {
+    return this.ortSession.zeroCopyVideoActive;
+  }
+
   /**
    * Initializes ONNX Runtime Web for `glr_head_small_fp16.onnx`, verifying
-   * WebGPU FP16 with a real-face self-test before falling back to multi-threaded
-   * SIMD128 WASM (works on iOS Safari without `relaxedSimd`).
+   * WebGPU FP16 with Graph Capture (both capture + replay passes!) before
+   * falling back to standard WebGPU FP16 or multi-threaded SIMD128 WASM.
    */
   static async create(
     onnxBytes: Uint8Array,
@@ -111,7 +115,8 @@ export class GlrPredictor {
     const notes: string[] = [];
 
     const attempts: Array<{
-      provider: 'webgpu' | 'wasm';
+      provider: ActiveAccelerator;
+      graphCapture: boolean;
       label: string;
       shortLabel: string;
     }> = [];
@@ -119,6 +124,13 @@ export class GlrPredictor {
     if (preferWebGpu && caps.webgpu) {
       attempts.push({
         provider: 'webgpu',
+        graphCapture: true,
+        label: caps.shaderF16 ? 'ORT WebGPU FP16 (GC)' : 'ORT WebGPU (GC)',
+        shortLabel: caps.shaderF16 ? 'WebGPU+GC' : 'WebGPU',
+      });
+      attempts.push({
+        provider: 'webgpu',
+        graphCapture: false,
         label: caps.shaderF16 ? 'ORT WebGPU FP16' : 'ORT WebGPU',
         shortLabel: caps.shaderF16 ? 'WebGPU FP16' : 'WebGPU',
       });
@@ -128,6 +140,7 @@ export class GlrPredictor {
 
     attempts.push({
       provider: 'wasm',
+      graphCapture: false,
       label: `ORT ${wasmTag}`,
       shortLabel: wasmTag,
     });
@@ -135,7 +148,7 @@ export class GlrPredictor {
     for (const attempt of attempts) {
       let session: OrtGlrSession;
       try {
-        session = await OrtGlrSession.create(onnxBytes, attempt.provider);
+        session = await OrtGlrSession.create(onnxBytes, attempt.provider, attempt.graphCapture);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         console.warn(`[GLR] ${attempt.label} session init failed:`, err);
@@ -148,7 +161,9 @@ export class GlrPredictor {
           ? `[${envTag}] ${notes.join(' | ')}`
           : attempt.provider === 'wasm'
             ? `[${envTag}]`
-            : `[${envTag}] Native GPU OK`;
+            : attempt.graphCapture
+              ? `[${envTag}] GraphCapture OK`
+              : `[${envTag}] Native GPU OK`;
 
       const candidate = new GlrPredictor(
         session,
@@ -179,20 +194,29 @@ export class GlrPredictor {
         validationImage.naturalHeight,
         GLR_INPUT_SIZE
       );
-      extractRoiRgbUint8(
+      extractRoiNormalizedNchw(
         validationImage,
         validationImage.naturalWidth,
         validationImage.naturalHeight,
         roi,
         this.scratchCanvas,
         this.scratchCtx,
-        this.rgbUint8
+        this.inputNchw
       );
     } else {
-      this.rgbUint8.fill(128);
+      this.inputNchw.fill(0);
     }
 
-    const { coords, vars } = await this.executeRaw(this.rgbUint8);
+    // When Graph Capture is enabled, run twice: pass 1 captures, pass 2 verifies replay!
+    const passes = this.ortSession.graphCaptureEnabled ? 2 : 1;
+    let coords!: Float32Array;
+    let vars!: Float32Array;
+    for (let p = 0; p < passes; p++) {
+      const res = await this.ortSession.runNchw(this.inputNchw);
+      coords = res.coords;
+      vars = res.vars;
+    }
+
     if (coords.length < GLR_NUM_LANDMARKS * 2 || vars.length < GLR_NUM_LANDMARKS) {
       throw new Error(`bad output len ${coords.length}/${vars.length}`);
     }
@@ -244,7 +268,8 @@ export class GlrPredictor {
   ): Promise<GlrPrediction> {
     const t0 = performance.now();
 
-    let roi = options?.forceBootstrap ? null : this.trackedRoi;
+    const isStaticImage = Boolean(options?.forceBootstrap);
+    let roi = isStaticImage ? null : this.trackedRoi;
     let isBootstrap = false;
 
     if (!roi) {
@@ -254,7 +279,9 @@ export class GlrPredictor {
 
     let pred = await this.runSinglePass(source, srcWidth, srcHeight, roi);
 
-    if (isBootstrap) {
+    // Multi-pass zoom/refine ONLY for static single images.
+    // During live camera/video, always run strictly 1 pass per frame so FPS never dips 3x!
+    if (isStaticImage && isBootstrap) {
       if (pred.medianNormalizedSigma >= BOOTSTRAP_REFINE_SIGMA_THRESHOLD) {
         const side = Math.min(srcWidth, srcHeight) * 0.62;
         const zoomedRoi: CropRoi = {
@@ -288,7 +315,7 @@ export class GlrPredictor {
       }
     }
 
-    if (pred.valid) {
+    if (pred.valid || (isBootstrap && pred.medianNormalizedSigma < BOOTSTRAP_REFINE_SIGMA_THRESHOLD)) {
       const nextRoi = buildRoiFromLandmarks(
         this.imageCoords,
         GLR_NUM_LANDMARKS,
@@ -315,7 +342,7 @@ export class GlrPredictor {
       this.consecutiveLowConf = 0;
     } else {
       this.consecutiveLowConf++;
-      if (this.consecutiveLowConf >= 3) {
+      if (this.consecutiveLowConf >= 5) {
         this.trackedRoi = null;
         this.consecutiveLowConf = 0;
       }
@@ -350,27 +377,33 @@ export class GlrPredictor {
     return buildInitialCenteredRoi(srcWidth, srcHeight, GLR_INPUT_SIZE);
   }
 
-  private executeRaw(rgb: Uint8Array): Promise<{ coords: Float32Array; vars: Float32Array }> {
-    return this.ortSession.run(rgb);
-  }
-
   private async runSinglePass(
     source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
     srcWidth: number,
     srcHeight: number,
     roi: CropRoi
   ): Promise<GlrPrediction> {
-    extractRoiRgbUint8(
-      source,
-      srcWidth,
-      srcHeight,
-      roi,
-      this.scratchCanvas,
-      this.scratchCtx,
-      this.rgbUint8
-    );
+    let rawResult: { coords: Float32Array; vars: Float32Array } | null = null;
 
-    const { coords: rawCoords, vars: rawVars } = await this.executeRaw(this.rgbUint8);
+    // Fast path: zero-copy WebGPU GPUExternalTexture ROI crop + normalize directly from <video>
+    if (source instanceof HTMLVideoElement) {
+      rawResult = await this.ortSession.runVideoZeroCopy(source, srcWidth, srcHeight, roi);
+    }
+
+    if (!rawResult) {
+      extractRoiNormalizedNchw(
+        source,
+        srcWidth,
+        srcHeight,
+        roi,
+        this.scratchCanvas,
+        this.scratchCtx,
+        this.inputNchw
+      );
+      rawResult = await this.ortSession.runNchw(this.inputNchw);
+    }
+
+    const { coords: rawCoords, vars: rawVars } = rawResult;
 
     this.roiCoords.set(rawCoords.subarray(0, GLR_NUM_LANDMARKS * 2));
     mapRoiToImageCoords(this.roiCoords, roi, this.imageCoords);

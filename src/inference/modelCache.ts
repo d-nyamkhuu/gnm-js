@@ -1,4 +1,5 @@
-const MODEL_CACHE_NAME = 'gnm-js-models-v4';
+const MODEL_CACHE_NAME = 'gnm-js-models-v5';
+let cleanedOldCaches = false;
 
 export interface FetchProgress {
   loaded: number;
@@ -26,6 +27,15 @@ export async function fetchCachedBinary(
 
   if (canCache) {
     try {
+      if (!cleanedOldCaches) {
+        cleanedOldCaches = true;
+        const keys = await caches.keys();
+        for (const k of keys) {
+          if (k.startsWith('gnm-js-models-') && k !== MODEL_CACHE_NAME) {
+            void caches.delete(k);
+          }
+        }
+      }
       const cache = await caches.open(MODEL_CACHE_NAME);
       const cached = await cache.match(url);
       if (cached) {

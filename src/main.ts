@@ -612,9 +612,10 @@ class GnmWebApp {
         ) {
           const curTime = this.videoEl.currentTime;
           const now = performance.now();
-          const isNewFrame = hasRvfc || curTime !== lastVideoTime || now - lastInferEnd >= 45;
-          // Cap inference cadence to ~30 Hz so ProMotion/WebGPU never overheats or piles up GPU buffers
-          if (isNewFrame && now - lastInferEnd >= 28) {
+          // requestVideoFrameCallback already fires strictly once per decoded video frame;
+          // only deduplicate via currentTime on the rAF fallback path!
+          const isNewFrame = hasRvfc || curTime !== lastVideoTime || now - lastInferEnd >= 33;
+          if (isNewFrame) {
             lastVideoTime = curTime;
             await this.processSingleFrame(
               this.videoEl,
@@ -714,7 +715,7 @@ class GnmWebApp {
     this.diagFitMs.textContent = `${fit.fitMs.toFixed(2)} ms`;
     this.diagMapMs.textContent = `${mapped.mapMs.toFixed(2)} ms`;
     this.diagSigma.textContent = glrPred.medianNormalizedSigma.toFixed(4);
-    this.diagStatus.textContent = 'Tracking';
+    this.diagStatus.textContent = this.glr.zeroCopyVideoActive ? 'Tracking (GPUCrop)' : 'Tracking';
   }
 
   private updateFrameRate(totalMs: number, isStaticImage: boolean): void {
