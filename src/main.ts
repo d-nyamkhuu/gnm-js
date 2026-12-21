@@ -142,9 +142,9 @@ class GnmWebApp {
         }),
       ]);
 
-      this.setLoader(86, 'Compiling OpenXR Expression Mapper…', 'LiteRT.js XNNPACK WASM runtime');
+      this.setLoader(86, 'Initializing OpenXR Expression Mapper…', 'Zero-WASM TypeScript MLP');
       this.mapper = await OpenXRExpressionMapper.create(mapperBytes);
-      this.diagMapper.textContent = this.mapper.accelerator.toUpperCase();
+      this.diagMapper.textContent = 'JS MLP';
 
       this.setLoader(
         92,
@@ -562,12 +562,31 @@ class GnmWebApp {
   private startInferenceLoop(): void {
     const token = ++this.inferenceLoopToken;
     this.inferenceActive = true;
+    let lastVideoTime = -1;
+    let lastInferEnd = 0;
+    const vidWithRvfc = this.videoEl as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+    };
+    const hasRvfc = typeof vidWithRvfc.requestVideoFrameCallback === 'function';
+
+    const scheduleNext = () => {
+      if (!this.inferenceActive || token !== this.inferenceLoopToken) return;
+      if ((this.inputMode === 'camera' || this.inputMode === 'video') && hasRvfc) {
+        vidWithRvfc.requestVideoFrameCallback!(() => void step());
+      } else {
+        requestAnimationFrame(() => void step());
+      }
+    };
 
     const step = async () => {
       if (!this.inferenceActive || token !== this.inferenceLoopToken) return;
 
+      if (document.hidden) {
+        setTimeout(() => void step(), 250);
+        return;
+      }
+
       if (!this.glr || !this.mapper || !this.fitter || this.switchingBackend) {
-        // Wait for models to finish compiling or switching backends
         setTimeout(() => void step(), 120);
         return;
       }
@@ -591,12 +610,20 @@ class GnmWebApp {
           this.videoEl.readyState >= 2 &&
           this.videoEl.videoWidth > 0
         ) {
-          await this.processSingleFrame(
-            this.videoEl,
-            this.videoEl.videoWidth,
-            this.videoEl.videoHeight,
-            false
-          );
+          const curTime = this.videoEl.currentTime;
+          const now = performance.now();
+          const isNewFrame = hasRvfc || curTime !== lastVideoTime || now - lastInferEnd >= 45;
+          // Cap inference cadence to ~30 Hz so ProMotion/WebGPU never overheats or piles up GPU buffers
+          if (isNewFrame && now - lastInferEnd >= 28) {
+            lastVideoTime = curTime;
+            await this.processSingleFrame(
+              this.videoEl,
+              this.videoEl.videoWidth,
+              this.videoEl.videoHeight,
+              false
+            );
+            lastInferEnd = performance.now();
+          }
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -610,12 +637,10 @@ class GnmWebApp {
         }
       }
 
-      if (this.inferenceActive && token === this.inferenceLoopToken) {
-        requestAnimationFrame(() => void step());
-      }
+      scheduleNext();
     };
 
-    requestAnimationFrame(() => void step());
+    scheduleNext();
   }
 
   private async processSingleFrame(

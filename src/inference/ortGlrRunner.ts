@@ -1,45 +1,28 @@
 import * as ort from 'onnxruntime-web/webgpu';
 
+export type ActiveAccelerator = 'webgpu' | 'wasm';
+
 export interface OrtGlrCapabilities {
   crossOriginIsolated: boolean;
   threadCount: number;
   webgpu: boolean;
   shaderF16: boolean;
+  isMobile: boolean;
 }
 
 let ortConfigured = false;
-let cachedCaps: OrtGlrCapabilities | null = null;
+let cachedProbe: { webgpu: boolean; shaderF16: boolean; isMobile: boolean } | null = null;
 
-/**
- * Configures ONNX Runtime Web (`ort-wasm-simd-threaded.jsep.wasm` served from
- * same-origin `./wasm/ort/`) and probes WebGPU + `shader-f16` availability.
- *
- * Unlike LiteRT.js threaded WASM, ONNX Runtime Web uses standard WASM SIMD128
- * + pthreads (no `relaxedSimd` required), so multi-threaded WASM works on iOS
- * Safari whenever `crossOriginIsolated` is active.
- */
-export async function initOrtRuntime(): Promise<OrtGlrCapabilities> {
-  if (!ortConfigured) {
-    const coi = Boolean(globalThis.crossOriginIsolated);
-    const hw = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 1;
-    const threads = coi ? Math.min(4, Math.max(2, hw)) : 1;
+function detectMobileDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+}
 
-    // Resolve absolute URL so Emscripten pthread workers can fetch WASM/MJS on Safari
-    ort.env.wasm.wasmPaths = new URL('./wasm/ort/', window.location.href).href;
-    ort.env.wasm.numThreads = threads;
-    ort.env.wasm.simd = true;
-    ort.env.wasm.proxy = false;
-    ort.env.logLevel = 'error';
-    ortConfigured = true;
-  }
-
-  if (cachedCaps) return cachedCaps;
-
-  const coi = Boolean(globalThis.crossOriginIsolated);
-  const threadCount = ort.env.wasm.numThreads ?? 1;
+async function probeDevice(): Promise<{ webgpu: boolean; shaderF16: boolean; isMobile: boolean }> {
+  if (cachedProbe) return cachedProbe;
+  const isMobile = detectMobileDevice();
   let webgpu = false;
   let shaderF16 = false;
-
   try {
     const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;
     if (gpu) {
@@ -53,32 +36,86 @@ export async function initOrtRuntime(): Promise<OrtGlrCapabilities> {
     webgpu = false;
     shaderF16 = false;
   }
+  cachedProbe = { webgpu, shaderF16, isMobile };
+  return cachedProbe;
+}
 
-  cachedCaps = { crossOriginIsolated: coi, threadCount, webgpu, shaderF16 };
-  return cachedCaps;
+/**
+ * Configures ONNX Runtime Web (`./wasm/ort/`) with mobile-safe memory settings:
+ * - When WebGPU is active, keeps `numThreads = 1` so Emscripten does NOT spawn
+ *   4 extra ~29 MB WASM pthread workers (~250-350 MB RAM saved on iOS Safari!).
+ * - When running on CPU WASM, enables SIMD128 + pthreads (`2T` on mobile, up to
+ *   `4T` on desktop) whenever `crossOriginIsolated` is active.
+ */
+export async function initOrtRuntime(preferWebGpu = true): Promise<OrtGlrCapabilities> {
+  const probe = await probeDevice();
+  const coi = Boolean(globalThis.crossOriginIsolated);
+  const hw = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 1;
+
+  const willUseWebGpu = preferWebGpu && probe.webgpu;
+  const targetThreads = willUseWebGpu
+    ? 1
+    : coi
+      ? Math.min(probe.isMobile ? 2 : 4, Math.max(2, hw))
+      : 1;
+
+  if (!ortConfigured) {
+    // Resolve absolute URL so Emscripten workers can fetch WASM/MJS cleanly on Safari
+    ort.env.wasm.wasmPaths = new URL('./wasm/ort/', window.location.href).href;
+    ort.env.wasm.numThreads = targetThreads;
+    ort.env.wasm.simd = true;
+    ort.env.wasm.proxy = false;
+    ort.env.logLevel = 'error';
+    ortConfigured = true;
+  }
+
+  return {
+    crossOriginIsolated: coi,
+    threadCount: ort.env.wasm.numThreads ?? targetThreads,
+    webgpu: probe.webgpu,
+    shaderF16: probe.shaderF16,
+    isMobile: probe.isMobile,
+  };
 }
 
 export class OrtGlrSession {
   private readonly session: ort.InferenceSession;
-  readonly provider: 'webgpu' | 'wasm';
+  readonly provider: ActiveAccelerator;
   private readonly inputBuffer = new Float32Array(448 * 448 * 3);
+  private readonly outCoords = new Float32Array(729 * 2);
+  private readonly outVars = new Float32Array(729);
 
-  private constructor(session: ort.InferenceSession, provider: 'webgpu' | 'wasm') {
+  private constructor(session: ort.InferenceSession, provider: ActiveAccelerator) {
     this.session = session;
     this.provider = provider;
   }
 
   static async create(
     onnxBytes: Uint8Array,
-    provider: 'webgpu' | 'wasm'
+    provider: ActiveAccelerator
   ): Promise<OrtGlrSession> {
-    await initOrtRuntime();
+    await initOrtRuntime(provider === 'webgpu');
+
+    const ep: ort.InferenceSession.ExecutionProviderConfig =
+      provider === 'webgpu'
+        ? ({
+            name: 'webgpu',
+            preferredLayout: 'NCHW',
+            // Tight exact-size buffer reuse avoids WebKit GPU Process memory growth on iOS Safari
+            storageBufferCacheMode: 'simple',
+            uniformBufferCacheMode: 'simple',
+            defaultBufferCacheMode: 'simple',
+          } as ort.InferenceSession.ExecutionProviderConfig)
+        : 'wasm';
+
     const options: ort.InferenceSession.SessionOptions = {
-      executionProviders: [provider],
+      executionProviders: [ep],
       graphOptimizationLevel: 'all',
-      enableCpuMemArena: true,
-      enableMemPattern: true,
+      preferredOutputLocation: 'cpu',
+      enableCpuMemArena: provider === 'wasm',
+      enableMemPattern: provider === 'wasm',
     };
+
     const session = await ort.InferenceSession.create(onnxBytes, options);
     return new OrtGlrSession(session, provider);
   }
@@ -97,11 +134,14 @@ export class OrtGlrSession {
       if (!coordTensor || !varTensor) {
         throw new Error(`Unexpected ORT outputs: ${Object.keys(results).join(', ')}`);
       }
-      const rawCoords = (await coordTensor.getData()) as Float32Array;
-      const rawVars = (await varTensor.getData()) as Float32Array;
+      // Pass releaseData=true so any GPU staging buffer is immediately freed
+      const rawCoords = (await coordTensor.getData(true)) as Float32Array;
+      const rawVars = (await varTensor.getData(true)) as Float32Array;
+      this.outCoords.set(rawCoords.subarray(0, this.outCoords.length));
+      this.outVars.set(rawVars.subarray(0, this.outVars.length));
       return {
-        coords: new Float32Array(rawCoords),
-        vars: new Float32Array(rawVars),
+        coords: this.outCoords,
+        vars: this.outVars,
       };
     } finally {
       inputTensor.dispose();

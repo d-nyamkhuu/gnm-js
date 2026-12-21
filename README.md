@@ -17,7 +17,7 @@ Real-Time 3D GNM Fitter (TypeScript, 876 KB GNM-729 basis)
    │  • 4-region block-diagonal PCA expression solver (152 dims, 99.74% variance)
    │  • Bilateral 2-DoF iris eye-gaze solver + 6-frame neutral stabilization
    ▼
-GNM OpenXR Expression Mapper v4 (2.6 MB .tflite) ──► LiteRT.js XNNPACK WASM
+GNM OpenXR Expression Mapper v4 (2.6 MB .tflite) ──► Zero-WASM Pure-TypeScript MLP (~0.5 ms)
    │  383 PCA coeffs → 68 OpenXR blendshapes (63 face + 5 tongue)
    ▼
 Google OpenXR Postprocessors (TypeScript port)
