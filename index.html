@@ -22,7 +22,48 @@
     <link
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap"
       rel="stylesheet"
+      crossorigin="anonymous"
     />
+    <script>
+      // Register COOP/COEP service worker on HTTPS hosts (e.g. GitHub Pages)
+      // to unlock SharedArrayBuffer for multi-threaded XNNPACK WASM.
+      if (
+        !window.crossOriginIsolated &&
+        'serviceWorker' in navigator &&
+        window.isSecureContext &&
+        location.hostname !== 'localhost' &&
+        location.hostname !== '127.0.0.1'
+      ) {
+        const reloadOnce = () => {
+          if (!window.crossOriginIsolated && !sessionStorage.getItem('gnm-coi-reloaded')) {
+            sessionStorage.setItem('gnm-coi-reloaded', '1');
+            location.reload();
+          }
+        };
+        navigator.serviceWorker.addEventListener('controllerchange', reloadOnce);
+        navigator.serviceWorker
+          .register('./coi-serviceworker.js')
+          .then((reg) => {
+            const watchWorker = (w) => {
+              if (!w) return;
+              if (w.state === 'activated') {
+                reloadOnce();
+                return;
+              }
+              w.addEventListener('statechange', () => {
+                if (w.state === 'activated') reloadOnce();
+              });
+            };
+            if (reg.active && !navigator.serviceWorker.controller) {
+              reloadOnce();
+            } else {
+              watchWorker(reg.installing || reg.waiting);
+              reg.addEventListener('updatefound', () => watchWorker(reg.installing));
+            }
+          })
+          .catch(() => {});
+      }
+    </script>
   </head>
   <body>
     <div id="app" class="app-shell">
@@ -208,6 +249,7 @@
               <div class="diag-row"><dt>OpenXR Mapper</dt><dd id="diag-map-ms" class="mono-stat">—</dd></div>
               <div class="diag-row"><dt>Median Sigma</dt><dd id="diag-sigma" class="mono-stat">—</dd></div>
               <div class="diag-row"><dt>Status</dt><dd id="diag-status" class="mono-stat">OK</dd></div>
+              <div class="diag-row"><dt>WebGPU Note</dt><dd id="diag-webgpu-note" class="mono-stat">—</dd></div>
             </dl>
           </div>
         </div>

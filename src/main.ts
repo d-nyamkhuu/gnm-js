@@ -69,6 +69,7 @@ class GnmWebApp {
   private readonly diagMapMs = document.getElementById('diag-map-ms')!;
   private readonly diagSigma = document.getElementById('diag-sigma')!;
   private readonly diagStatus = document.getElementById('diag-status')!;
+  private readonly diagWebGpuNote = document.getElementById('diag-webgpu-note')!;
   private readonly chkForceWasm = document.getElementById('chk-force-wasm') as HTMLInputElement;
   private switchingBackend = false;
 
@@ -181,18 +182,13 @@ class GnmWebApp {
 
   private updateBackendUi(): void {
     if (!this.glr) return;
-    const shortTag =
-      this.glr.backendLabel === 'WASM XNNPACK'
-        ? 'WASM'
-        : this.glr.backendLabel === 'WebGPU + WASM'
-          ? 'WebGPU+WASM'
-          : this.glr.backendLabel;
     this.diagGlr.textContent = this.glr.backendLabel;
-    this.runtimeBadge.textContent = `LiteRT · ${shortTag}`;
+    this.runtimeBadge.textContent = `LiteRT · ${this.glr.shortBadgeLabel}`;
     this.chkForceWasm.checked = this.glr.accelerator === 'wasm';
-    this.diagStatus.textContent = this.glr.fallbackReason
-      ? `Fallback (${this.glr.fallbackReason.slice(0, 48)})`
-      : 'OK';
+    this.diagWebGpuNote.textContent =
+      this.glr.fallbackReason ??
+      (this.glr.accelerator === 'webgpu' ? 'Native GPU OK' : 'Manual WASM');
+    this.diagStatus.textContent = 'Ready';
   }
 
   private async switchGlrBackend(preferWebGpu: boolean, reason?: string): Promise<void> {

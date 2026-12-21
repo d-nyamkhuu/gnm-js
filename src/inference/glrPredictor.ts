@@ -1,5 +1,5 @@
 import { CompiledModel, Tensor } from '@litertjs/core';
-import { ActiveAccelerator, compileTfliteModel } from './litertRuntime';
+import { ActiveAccelerator, compileTfliteModel, initLiteRtRuntime } from './litertRuntime';
 import {
   CropRoi,
   buildInitialCenteredRoi,
@@ -8,6 +8,7 @@ import {
   extractRoiRgbUint8,
   mapRoiToImageCoords,
 } from './roi';
+import { patchTfliteUint8InputToFloat32 } from './tflitePatch';
 
 export interface GlrPrediction {
   /** 729 landmarks in full-image pixel coordinates, flat `[x0, y0, x1, y1, ...]`. */
@@ -35,12 +36,8 @@ interface NativeFaceDetector {
 const GLR_INPUT_SIZE = 448;
 const GLR_NUM_LANDMARKS = 729;
 const GLR_EXPANSION = 0.2;
-/** Normalized sigma threshold above which we consider face tracking lost. */
 const LOST_TRACK_SIGMA_THRESHOLD = 0.11;
-/** Relaxed threshold during initial bootstrap to allow zooming onto smaller faces. */
 const BOOTSTRAP_REFINE_SIGMA_THRESHOLD = 0.28;
-
-export type GlrBackendLabel = 'WebGPU FP16' | 'WebGPU FP32' | 'WebGPU + WASM' | 'WASM XNNPACK';
 
 /**
  * Browser-side runner for Google's GLR v4 (`glr_head_small` / ViT Edge XXS)
@@ -50,15 +47,18 @@ export class GlrPredictor {
   private readonly model: CompiledModel;
   readonly accelerator: ActiveAccelerator;
   readonly fullyAccelerated: boolean;
-  readonly backendLabel: GlrBackendLabel;
+  readonly backendLabel: string;
+  readonly shortBadgeLabel: string;
   readonly fallbackReason: string | null;
+  private readonly useFloat32Input: boolean;
 
   private readonly inputKey: string;
   private readonly coordsKey: string;
   private readonly varKey: string;
   private readonly scratchCanvas: HTMLCanvasElement;
   private readonly scratchCtx: CanvasRenderingContext2D;
-  private readonly rgbBuffer = new Uint8Array(GLR_INPUT_SIZE * GLR_INPUT_SIZE * 3);
+  private readonly rgbUint8 = new Uint8Array(GLR_INPUT_SIZE * GLR_INPUT_SIZE * 3);
+  private readonly rgbFloat32 = new Float32Array(GLR_INPUT_SIZE * GLR_INPUT_SIZE * 3);
 
   private readonly imageCoords = new Float32Array(GLR_NUM_LANDMARKS * 2);
   private readonly roiCoords = new Float32Array(GLR_NUM_LANDMARKS * 2);
@@ -74,13 +74,17 @@ export class GlrPredictor {
     model: CompiledModel,
     accelerator: ActiveAccelerator,
     fullyAccelerated: boolean,
-    backendLabel: GlrBackendLabel,
+    backendLabel: string,
+    shortBadgeLabel: string,
+    useFloat32Input: boolean,
     fallbackReason: string | null
   ) {
     this.model = model;
     this.accelerator = accelerator;
     this.fullyAccelerated = fullyAccelerated;
     this.backendLabel = backendLabel;
+    this.shortBadgeLabel = shortBadgeLabel;
+    this.useFloat32Input = useFloat32Input;
     this.fallbackReason = fallbackReason;
 
     const inputs = model.getInputDetails();
@@ -103,7 +107,6 @@ export class GlrPredictor {
     if (!ctx) throw new Error('Failed to create 2D canvas context for GLR ROI crop');
     this.scratchCtx = ctx;
 
-    // Optional hardware-accelerated FaceDetector API (available on Android Chrome)
     const win = window as unknown as { FaceDetector?: new (opts?: object) => NativeFaceDetector };
     if (typeof win.FaceDetector === 'function') {
       try {
@@ -115,56 +118,115 @@ export class GlrPredictor {
   }
 
   /**
-   * Compiles GLR and runs a real-face accuracy self-test across a 3-tier
-   * fallback chain (`WebGPU FP32` -> `WebGPU FP16` -> `WASM XNNPACK`).
-   *
-   * Testing against a real portrait verifies that the GPU backend does not
-   * silently overflow ViT activations/variances into NaN or garbage (a common
-   * issue with FP16 ViTs on mobile GPUs).
+   * Compiles GLR and runs a real-face accuracy self-test across candidate
+   * accelerators, starting with a Float32-input patched graph for WebGPU
+   * (avoiding mobile GPU uint8 storage buffer issues) before falling back to
+   * multi-threaded XNNPACK WASM.
    */
   static async create(
     modelBytes: Uint8Array,
     preferWebGpu = true,
     validationImage?: HTMLImageElement | null
   ): Promise<GlrPredictor> {
-    const attempts: Array<{ preferWebGpu: boolean; fp16Gpu: boolean; label: GlrBackendLabel }> =
-      preferWebGpu
-        ? [
-            { preferWebGpu: true, fp16Gpu: false, label: 'WebGPU FP32' },
-            { preferWebGpu: true, fp16Gpu: true, label: 'WebGPU FP16' },
-            { preferWebGpu: false, fp16Gpu: false, label: 'WASM XNNPACK' },
-          ]
-        : [{ preferWebGpu: false, fp16Gpu: false, label: 'WASM XNNPACK' }];
+    const caps = await initLiteRtRuntime();
+    const float32Patched = patchTfliteUint8InputToFloat32(modelBytes);
+    const wasmThreadsLabel = caps.threads
+      ? `WASM ${Math.min(4, Math.max(2, caps.threadCount))}T`
+      : 'WASM 1T';
 
-    let lastError: string | null = null;
-    const triedKeys = new Set<string>();
+    interface Attempt {
+      bytes: Uint8Array;
+      preferWebGpu: boolean;
+      fp16Gpu: boolean;
+      useF32Input: boolean;
+      label: string;
+      shortLabel: string;
+    }
+
+    const attempts: Attempt[] = [];
+    if (preferWebGpu && caps.webgpu) {
+      if (float32Patched) {
+        attempts.push({
+          bytes: float32Patched,
+          preferWebGpu: true,
+          fp16Gpu: false,
+          useF32Input: true,
+          label: 'WebGPU FP32 (F32)',
+          shortLabel: 'WebGPU FP32',
+        });
+        attempts.push({
+          bytes: float32Patched,
+          preferWebGpu: true,
+          fp16Gpu: true,
+          useF32Input: true,
+          label: 'WebGPU FP16 (F32)',
+          shortLabel: 'WebGPU FP16',
+        });
+      }
+      attempts.push({
+        bytes: modelBytes,
+        preferWebGpu: true,
+        fp16Gpu: false,
+        useF32Input: false,
+        label: 'WebGPU FP32 (U8)',
+        shortLabel: 'WebGPU FP32',
+      });
+    }
+
+    attempts.push({
+      bytes: modelBytes,
+      preferWebGpu: false,
+      fp16Gpu: false,
+      useF32Input: false,
+      label: `XNNPACK ${wasmThreadsLabel}`,
+      shortLabel: wasmThreadsLabel,
+    });
+
+    const notes: string[] = [];
+    const envTag = `coi=${caps.crossOriginIsolated ? 1 : 0} simd=${caps.relaxedSimd ? 1 : 0} thr=${caps.threads ? caps.threadCount : 1} gpu=${caps.webgpu ? 1 : 0}`;
+    if (preferWebGpu && !caps.webgpu) {
+      notes.push('WebGPU unavailable');
+    }
 
     for (const attempt of attempts) {
-      const compiled = await compileTfliteModel(modelBytes, {
-        preferWebGpu: attempt.preferWebGpu,
-        fp16Gpu: attempt.fp16Gpu,
-      });
-
-      const actualKey = `${compiled.accelerator}:${attempt.fp16Gpu}`;
-      if (triedKeys.has(actualKey)) {
-        if (!compiled.model.deleted) compiled.model.delete();
+      let compiled;
+      try {
+        compiled = await compileTfliteModel(attempt.bytes, {
+          preferWebGpu: attempt.preferWebGpu,
+          fp16Gpu: attempt.fp16Gpu,
+          allowWasmFallback: !attempt.preferWebGpu,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        notes.push(`${attempt.label} compile: ${msg}`);
         continue;
       }
-      triedKeys.add(actualKey);
 
-      const resolvedLabel: GlrBackendLabel =
+      const label =
         compiled.accelerator === 'wasm'
-          ? 'WASM XNNPACK'
+          ? `XNNPACK ${wasmThreadsLabel}`
           : compiled.fullyAccelerated
             ? attempt.label
-            : 'WebGPU + WASM';
+            : `${attempt.label} + WASM`;
+
+      const shortLabel =
+        compiled.accelerator === 'wasm' ? wasmThreadsLabel : attempt.shortLabel;
+
+      const diagSummary =
+        notes.length > 0
+          ? `[${envTag}] ${notes.join(' | ')}`
+          : compiled.accelerator === 'wasm'
+            ? `[${envTag}]`
+            : null;
 
       const candidate = new GlrPredictor(
         compiled.model,
         compiled.accelerator,
         compiled.fullyAccelerated,
-        resolvedLabel,
-        lastError
+        label,
+        shortLabel,
+        attempt.useF32Input,
+        diagSummary
       );
 
       try {
@@ -172,19 +234,15 @@ export class GlrPredictor {
         return candidate;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        console.warn(`[GLR] Backend ${resolvedLabel} failed self-test:`, err);
-        lastError = `${resolvedLabel}: ${msg}`;
+        console.warn(`[GLR] Backend ${label} failed self-test:`, err);
+        notes.push(`${attempt.label}: ${msg}`);
         candidate.dispose();
       }
     }
 
-    throw new Error(`GLR failed on all backends. Last error: ${lastError ?? 'unknown'}`);
+    throw new Error(`GLR failed on all backends: ${notes.join(' | ')}`);
   }
 
-  /**
-   * Executes one real forward pass + accuracy check so broken or overflowing
-   * GPU backends are caught immediately instead of producing silent `lost` tracking.
-   */
   private async runWarmupSelfTest(validationImage?: HTMLImageElement | null): Promise<void> {
     if (validationImage && validationImage.naturalWidth > 0 && validationImage.naturalHeight > 0) {
       const roi = buildInitialCenteredRoi(
@@ -199,15 +257,15 @@ export class GlrPredictor {
         roi,
         this.scratchCanvas,
         this.scratchCtx,
-        this.rgbBuffer
+        this.rgbUint8
       );
     } else {
-      this.rgbBuffer.fill(128);
+      this.rgbUint8.fill(128);
     }
 
-    const { coords, vars } = await this.executeRaw(this.rgbBuffer);
+    const { coords, vars } = await this.executeRaw(this.rgbUint8);
     if (coords.length < GLR_NUM_LANDMARKS * 2 || vars.length < GLR_NUM_LANDMARKS) {
-      throw new Error(`Unexpected output sizes: coords=${coords.length}, vars=${vars.length}`);
+      throw new Error(`bad output len ${coords.length}/${vars.length}`);
     }
 
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -227,20 +285,20 @@ export class GlrPredictor {
     }
 
     if (validCount < GLR_NUM_LANDMARKS * 0.9) {
-      throw new Error(`NaN/non-finite outputs (${validCount}/${GLR_NUM_LANDMARKS} valid)`);
+      throw new Error(`NaN (${validCount}/${GLR_NUM_LANDMARKS})`);
     }
 
     const spanX = maxX - minX;
     const spanY = maxY - minY;
     if (spanX < 40 || spanY < 40 || spanX > 600 || spanY > 600) {
-      throw new Error(`Degenerate landmark span (${spanX.toFixed(1)}x${spanY.toFixed(1)} px)`);
+      throw new Error(`span ${spanX.toFixed(0)}x${spanY.toFixed(0)}`);
     }
 
     const slice = this.sigmaScratch.subarray(0, validCount);
     slice.sort();
     const medianSigma = slice[validCount >>> 1];
     if (validationImage && medianSigma > 0.08) {
-      throw new Error(`High face self-test sigma (${medianSigma.toFixed(4)})`);
+      throw new Error(`sigma ${medianSigma.toFixed(3)}`);
     }
   }
 
@@ -249,9 +307,6 @@ export class GlrPredictor {
     this.consecutiveLowConf = 0;
   }
 
-  /**
-   * Runs one tracked frame (or multi-step bootstrap refinement when acquiring a face).
-   */
   async predictFrame(
     source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
     srcWidth: number,
@@ -270,11 +325,8 @@ export class GlrPredictor {
 
     let pred = await this.runSinglePass(source, srcWidth, srcHeight, roi);
 
-    // On bootstrap: even if initial full-frame crop is coarse (e.g. arm's-length selfie),
-    // refine onto predicted landmarks if rough confidence is reasonable.
     if (isBootstrap) {
       if (pred.medianNormalizedSigma >= BOOTSTRAP_REFINE_SIGMA_THRESHOLD) {
-        // Retry with an upper-center zoomed portrait ROI (common mobile selfie framing)
         const side = Math.min(srcWidth, srcHeight) * 0.62;
         const zoomedRoi: CropRoi = {
           source: {
@@ -370,11 +422,16 @@ export class GlrPredictor {
   }
 
   private async executeRaw(rgb: Uint8Array): Promise<{ coords: Float32Array; vars: Float32Array }> {
-    // Pass HOST_MEMORY tensor directly; LiteRT.js's `ensureInputsOnAccelerator()`
-    // automatically copies it to the exact TensorBufferType required by the compiled graph.
-    const hostInput = new Tensor(rgb, [1, GLR_INPUT_SIZE, GLR_INPUT_SIZE, 3]);
-    let outputs: Record<string, Tensor> | Tensor[] | null = null;
+    let hostInput: Tensor;
+    if (this.useFloat32Input) {
+      const f32 = this.rgbFloat32;
+      for (let i = 0; i < rgb.length; i++) f32[i] = rgb[i];
+      hostInput = new Tensor(f32, [1, GLR_INPUT_SIZE, GLR_INPUT_SIZE, 3]);
+    } else {
+      hostInput = new Tensor(rgb, [1, GLR_INPUT_SIZE, GLR_INPUT_SIZE, 3]);
+    }
 
+    let outputs: Record<string, Tensor> | Tensor[] | null = null;
     try {
       outputs = await this.model.run({ [this.inputKey]: hostInput });
 
@@ -420,10 +477,10 @@ export class GlrPredictor {
       roi,
       this.scratchCanvas,
       this.scratchCtx,
-      this.rgbBuffer
+      this.rgbUint8
     );
 
-    const { coords: rawCoords, vars: rawVars } = await this.executeRaw(this.rgbBuffer);
+    const { coords: rawCoords, vars: rawVars } = await this.executeRaw(this.rgbUint8);
 
     this.roiCoords.set(rawCoords.subarray(0, GLR_NUM_LANDMARKS * 2));
     mapRoiToImageCoords(this.roiCoords, roi, this.imageCoords);
