@@ -169,9 +169,19 @@ export class OpenXRAvatarScene {
 
     const params = new URLSearchParams(window.location.search);
     const forceWebgl = params.get('renderer') === 'webgl';
-    const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
+    const gpu = typeof navigator !== 'undefined' ? (navigator as Navigator & { gpu?: GPU }).gpu : undefined;
 
-    if (!forceWebgl && hasWebGpu) {
+    let hasUsableWebGpu = false;
+    if (!forceWebgl && gpu) {
+      try {
+        const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
+        hasUsableWebGpu = Boolean(adapter);
+      } catch {
+        hasUsableWebGpu = false;
+      }
+    }
+
+    if (hasUsableWebGpu) {
       try {
         const { WebGPURenderer } = await import('three/webgpu');
         const gpuRenderer = new WebGPURenderer({
