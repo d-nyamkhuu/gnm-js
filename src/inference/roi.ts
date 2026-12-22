@@ -187,9 +187,11 @@ export function extractRoiNormalizedNhwc(
   roi: CropRoi,
   scratchCanvas: HTMLCanvasElement,
   scratchCtx: CanvasRenderingContext2D,
-  outNhwc: Float32Array
+  outNhwc: Float32Array,
+  targetSize?: number
 ): void {
-  const size = roi.destSize;
+  const size = targetSize ?? roi.destSize;
+  const drawScale = size / roi.source.width;
   if (scratchCanvas.width !== size || scratchCanvas.height !== size) {
     scratchCanvas.width = size;
     scratchCanvas.height = size;
@@ -206,10 +208,10 @@ export function extractRoiNormalizedNhwc(
   const sh = sy1 - sy0;
 
   if (sw > 0 && sh > 0) {
-    const dx = (sx0 - roi.source.x) * roi.scale;
-    const dy = (sy0 - roi.source.y) * roi.scale;
-    const dw = sw * roi.scale;
-    const dh = sh * roi.scale;
+    const dx = (sx0 - roi.source.x) * drawScale;
+    const dy = (sy0 - roi.source.y) * drawScale;
+    const dw = sw * drawScale;
+    const dh = sh * drawScale;
     scratchCtx.drawImage(source, sx0, sy0, sw, sh, dx, dy, dw, dh);
   }
 
@@ -223,7 +225,7 @@ export function extractRoiNormalizedNhwc(
 }
 
 /**
- * Draws the cropped upright ROI into `scratchCanvas` and returns the raw 800 KB
+ * Draws the cropped upright ROI into `scratchCanvas` and returns the raw
  * RGBA `Uint8ClampedArray` for direct GPU unpacking (zero JS pixel loop).
  */
 export function extractRoiRgba(
@@ -232,9 +234,11 @@ export function extractRoiRgba(
   srcHeight: number,
   roi: CropRoi,
   scratchCanvas: HTMLCanvasElement,
-  scratchCtx: CanvasRenderingContext2D
+  scratchCtx: CanvasRenderingContext2D,
+  targetSize?: number
 ): Uint8ClampedArray {
-  const size = roi.destSize;
+  const size = targetSize ?? roi.destSize;
+  const drawScale = size / roi.source.width;
   if (scratchCanvas.width !== size || scratchCanvas.height !== size) {
     scratchCanvas.width = size;
     scratchCanvas.height = size;
@@ -258,10 +262,10 @@ export function extractRoiRgba(
   }
 
   if (sw > 0 && sh > 0) {
-    const dx = (sx0 - roi.source.x) * roi.scale;
-    const dy = (sy0 - roi.source.y) * roi.scale;
-    const dw = sw * roi.scale;
-    const dh = sh * roi.scale;
+    const dx = (sx0 - roi.source.x) * drawScale;
+    const dy = (sy0 - roi.source.y) * drawScale;
+    const dw = sw * drawScale;
+    const dh = sh * drawScale;
     scratchCtx.drawImage(source, sx0, sy0, sw, sh, dx, dy, dw, dh);
   }
 

@@ -115,7 +115,7 @@ export class OpenXRAvatarScene {
       alpha: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.35 : 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.25 : 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -383,18 +383,24 @@ export class OpenXRAvatarScene {
   private startRenderLoop(): void {
     const tick = (now: number) => {
       this.rafId = requestAnimationFrame(tick);
+      // On mobile during active WebGPU tracking, cap WebGL2 avatar draws to 30 Hz
+      // so Three.js does not starve or overheat the shared Apple GPU between GLR runs.
       if (this.isMobile && this.trackingActive && !this.isOrbiting && now - this.lastRenderMs < 31) {
         return;
       }
+      const prevMs = this.lastRenderMs || now - 33.33;
       this.lastRenderMs = now;
-      const t = this.smoothingLerp;
+      const dtSec = Math.min(0.06, Math.max(0.001, (now - prevMs) / 1000));
+      // Framerate-independent exponential smoothing referenced to a 30 Hz baseline
+      const t = 1 - Math.pow(1 - this.smoothingLerp, dtSec * 30);
+      const tEye = Math.min(1, 1 - Math.pow(1 - Math.min(0.95, this.smoothingLerp * 1.25), dtSec * 30));
 
       for (let i = 0; i < 68; i++) {
         this.currentWeights[i] += (this.targetWeights[i] - this.currentWeights[i]) * t;
       }
       this.currentHeadQuat.slerp(this.targetHeadQuat, t);
-      this.currentLeftEyeQuat.slerp(this.targetLeftEyeQuat, Math.min(1, t * 1.25));
-      this.currentRightEyeQuat.slerp(this.targetRightEyeQuat, Math.min(1, t * 1.25));
+      this.currentLeftEyeQuat.slerp(this.targetLeftEyeQuat, tEye);
+      this.currentRightEyeQuat.slerp(this.targetRightEyeQuat, tEye);
 
       this.applyCurrentPoseToRig();
       this.controls.update();

@@ -59,6 +59,8 @@ export class GnmLandmarkFitter {
   private initialized = false;
   private readonly headRotMat = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
   private readonly headRotVec = new Float32Array(3);
+  private readonly smoothedHeadRotVec = new Float32Array(3);
+  private hasSmoothedHead = false;
   private readonly translation = new Float32Array([0, 0, 0.65]);
   private readonly identity: Float32Array;
   private readonly activeExp: Float32Array;
@@ -116,6 +118,8 @@ export class GnmLandmarkFitter {
     this.initialized = false;
     this.headRotMat.set([1, 0, 0, 0, 1, 0, 0, 0, 1]);
     this.headRotVec.fill(0);
+    this.smoothedHeadRotVec.fill(0);
+    this.hasSmoothedHead = false;
     this.translation.set([0, 0, 0.65]);
     this.identity.fill(0);
     this.activeExp.fill(0);
@@ -152,6 +156,8 @@ export class GnmLandmarkFitter {
     this.neutralRightEye.set(this.rightEyeRotVec);
     this.eyeBaselineFrames = 6;
     this.hasNeutralRef = true;
+    this.smoothedHeadRotVec.fill(0);
+    this.hasSmoothedHead = false;
   }
 
   clearNeutralCalibration(): void {
@@ -196,10 +202,10 @@ export class GnmLandmarkFitter {
 
     for (let pass = 0; pass < outerPasses; pass++) {
       // Stage A: Rigid 6-DoF head pose on front-facing rigid upper-face anchors first
-      const rigidIters = warmTracking ? 3 : pass === 0 ? 6 : 3;
+      const rigidIters = warmTracking ? 2 : pass === 0 ? 6 : 3;
       this.solveRigidPose(landmarks2d, f, cx, cy, this.model.meta.landmarkGroups.rigidAnchors, rigidIters);
-      if (pass > 0 || this.identityFrames > 0) {
-        this.solveRigidPose(landmarks2d, f, cx, cy, this.model.faceLandmarks, warmTracking ? 1 : 2);
+      if (!warmTracking && (pass > 0 || this.identityFrames > 0)) {
+        this.solveRigidPose(landmarks2d, f, cx, cy, this.model.faceLandmarks, 2);
       }
 
       // Stage B: Online or static identity calibration
@@ -215,8 +221,7 @@ export class GnmLandmarkFitter {
       this.rebuildShapedGeometry();
 
       // Fine rigid pose polish after expressions deform jaw/brows
-      this.solveRigidPose(landmarks2d, f, cx, cy, this.model.meta.landmarkGroups.rigidAnchors, warmTracking ? 1 : 2);
-      this.solveRigidPose(landmarks2d, f, cx, cy, this.model.faceLandmarks, 1);
+      this.solveRigidPose(landmarks2d, f, cx, cy, this.model.faceLandmarks, warmTracking ? 2 : 1);
     }
 
     // Stage D: Eye-socket-compensated bilateral 2-DoF eye gaze solve
@@ -284,6 +289,28 @@ export class GnmLandmarkFitter {
       mulMat3(this.headRotMat, this.neutralHeadRotInv, this.relHeadRotMat);
     }
     mat3ToRotVec(outHeadMat, this.headRotVec);
+
+    // Speed-adaptive One-Euro filter on head rotation: kills sub-degree micro-shake
+    // on still faces/static frames while staying snappy on real head turns.
+    if (config.staticRefine || !this.hasSmoothedHead || config.temporalSmoothness <= 0) {
+      this.smoothedHeadRotVec.set(this.headRotVec);
+      this.hasSmoothedHead = true;
+    } else {
+      const dx = this.headRotVec[0] - this.smoothedHeadRotVec[0];
+      const dy = this.headRotVec[1] - this.smoothedHeadRotVec[1];
+      const dz = this.headRotVec[2] - this.smoothedHeadRotVec[2];
+      const deltaAngle = Math.hypot(dx, dy, dz);
+      // Deadband < 0.0025 rad (~0.14 deg); smooth ramp from low alpha to snappy 0.85
+      if (deltaAngle > 0.0025) {
+        const minAlpha = Math.max(0.08, 0.22 * (1 - config.temporalSmoothness * 0.65));
+        const speedMix = Math.min(1, (deltaAngle - 0.0025) / 0.045);
+        const alpha = minAlpha + (0.85 - minAlpha) * speedMix;
+        this.smoothedHeadRotVec[0] += dx * alpha;
+        this.smoothedHeadRotVec[1] += dy * alpha;
+        this.smoothedHeadRotVec[2] += dz * alpha;
+      }
+      this.headRotVec.set(this.smoothedHeadRotVec);
+    }
 
     const useEyeBaseline = this.hasNeutralRef || (!config.staticRefine && this.eyeBaselineFrames > 0);
     const outLeftEye = new Float32Array([

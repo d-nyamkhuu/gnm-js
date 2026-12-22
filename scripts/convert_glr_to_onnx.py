@@ -917,11 +917,304 @@ def fuse_transformer_contrib_ops(model: onnx.ModelProto) -> onnx.ModelProto:
         elif i not in skip3:
             nodes3.append(n)
 
+    # Pass 3b: Eliminate trivial Identity passthroughs (except graph outputs) before further pattern matching
+    def eliminate_identities(node_list: list[onnx.NodeProto], graph_outputs: set[str]) -> list[onnx.NodeProto]:
+        alias: dict[str, str] = {}
+        kept: list[onnx.NodeProto] = []
+        for nd in node_list:
+            for k in range(len(nd.input)):
+                inp = nd.input[k]
+                while inp in alias:
+                    inp = alias[inp]
+                nd.input[k] = inp
+            if nd.op_type == "Identity" and nd.output[0] not in graph_outputs:
+                alias[nd.output[0]] = nd.input[0]
+            else:
+                kept.append(nd)
+        # Also fuse trailing Identity(x) -> graph_output by renaming producer's output directly
+        prod_local, cons_local = build_maps(kept)
+        drop: set[int] = set()
+        for idx, nd in enumerate(kept):
+            if nd.op_type == "Identity" and nd.output[0] in graph_outputs:
+                src = nd.input[0]
+                if src in prod_local and len(cons_local.get(src, [])) == 1 and src not in graph_outputs:
+                    _, pnd = prod_local[src]
+                    for k in range(len(pnd.output)):
+                        if pnd.output[k] == src:
+                            pnd.output[k] = nd.output[0]
+                    drop.add(idx)
+        return [nd for idx, nd in enumerate(kept) if idx not in drop]
+
+    nodes3 = eliminate_identities(nodes3, set(out_names))
     nodes3, inits = prune_dead(nodes3, inits, out_names)
-    print(f"  Fused transformer contrib ops: MHA={mha_count}, BiasGelu={bg_count}, SkipLN={sln_count} ({len(model.graph.node)} -> {len(nodes3)} nodes)")
+
+    # Pass 3c: Fuse Add(x, const_3d_pos_embed) + LayerNormalization -> SkipLayerNormalization
+    prod, cons = build_maps(nodes3)
+    skip3c: set[int] = set()
+    rep3c: dict[int, list[onnx.NodeProto]] = {}
+    pos_sln_count = 0
+    for i, n in enumerate(nodes3):
+        if n.op_type == "LayerNormalization" and n.input[0] in prod:
+            pidx, pn = prod[n.input[0]]
+            if pn.op_type == "Add" and len(cons.get(pn.output[0], [])) == 1:
+                a, b = pn.input[0], pn.input[1]
+                # Check for 3D constant skip tensor matching activation shape [1, S, H]
+                const_in = b if (b in inits and len(inits[b].dims) == 3) else (a if (a in inits and len(inits[a].dims) == 3) else None)
+                act_in = a if const_in == b else b
+                if const_in is not None and act_in not in inits:
+                    eps = 1e-5
+                    for attr in n.attribute:
+                        if attr.name == "epsilon":
+                            eps = attr.f
+                    rep3c[i] = [
+                        helper.make_node(
+                            "SkipLayerNormalization",
+                            inputs=[act_in, const_in, n.input[1], n.input[2]],
+                            outputs=[n.output[0]],
+                            name=f"SkipLN_pos_{pos_sln_count}",
+                            domain="com.microsoft",
+                            epsilon=eps,
+                        )
+                    ]
+                    skip3c.add(pidx)
+                    skip3c.add(i)
+                    pos_sln_count += 1
+
+    nodes3c: list[onnx.NodeProto] = []
+    for i, n in enumerate(nodes3):
+        if i in rep3c:
+            nodes3c.extend(rep3c[i])
+        elif i not in skip3c:
+            nodes3c.append(n)
+    nodes3c, inits = prune_dead(nodes3c, inits, out_names)
+
+    # Pass 4: Absorb preceding 1D bias Add(x, bias_1d) into SkipLayerNormalization input #4 (`bias`)
+    prod, cons = build_maps(nodes3c)
+    skip4: set[int] = set()
+    sln_bias_count = 0
+    for i, n in enumerate(nodes3c):
+        if n.op_type == "SkipLayerNormalization" and len(n.input) == 4:
+            for slot in (0, 1):
+                inp_name = n.input[slot]
+                if inp_name in prod and len(cons.get(inp_name, [])) == 1:
+                    pidx, pn = prod[inp_name]
+                    if pn.op_type == "Add" and pidx not in skip4:
+                        a, b = pn.input[0], pn.input[1]
+                        if b in inits and len(inits[b].dims) == 1 and a not in inits:
+                            x_in, b_in = a, b
+                        elif a in inits and len(inits[a].dims) == 1 and b not in inits:
+                            x_in, b_in = b, a
+                        else:
+                            continue
+                        n.input[slot] = x_in
+                        n.input.append(b_in)
+                        skip4.add(pidx)
+                        sln_bias_count += 1
+                        break
+
+    nodes4 = [n for i, n in enumerate(nodes3c) if i not in skip4]
+    nodes4, inits = prune_dead(nodes4, inits, out_names)
+
+    # Pass 5: Absorb Q/K/V 1D bias Adds into MultiHeadAttention input #3 (`bias`),
+    # and pack self-attention Q/K/V MatMuls + biases into `com.microsoft.Attention`
+    prod, cons = build_maps(nodes4)
+    skip5: set[int] = set()
+    rep5: dict[int, list[onnx.NodeProto]] = {}
+    mha_bias_count = 0
+    attn_packed_count = 0
+
+    def unpack_add_bias(tname: str) -> tuple[int, str, str] | None:
+        if tname not in prod or len(cons.get(tname, [])) != 1:
+            return None
+        pidx, pn = prod[tname]
+        if pn.op_type != "Add" or pidx in skip5:
+            return None
+        a, b = pn.input[0], pn.input[1]
+        if b in inits and len(inits[b].dims) == 1 and a not in inits:
+            return pidx, a, b
+        if a in inits and len(inits[a].dims) == 1 and b not in inits:
+            return pidx, b, a
+        return None
+
+    def unpack_matmul(tname: str) -> tuple[int, str, str] | None:
+        if tname not in prod or len(cons.get(tname, [])) != 1:
+            return None
+        pidx, pn = prod[tname]
+        if pn.op_type != "MatMul" or pidx in skip5:
+            return None
+        if pn.input[1] in inits and len(inits[pn.input[1]].dims) == 2:
+            return pidx, pn.input[0], pn.input[1]
+        return None
+
+    for i, n in enumerate(nodes4):
+        if n.op_type != "MultiHeadAttention" or len(n.input) != 3:
+            continue
+        q_in, k_in, v_in = n.input[0], n.input[1], n.input[2]
+        qb = unpack_add_bias(q_in)
+        kb = unpack_add_bias(k_in)
+        vb = unpack_add_bias(v_in)
+        if not kb or not vb:
+            continue
+
+        num_heads = 1
+        scale_val = 1.0
+        for attr in n.attribute:
+            if attr.name == "num_heads":
+                num_heads = attr.i
+            elif attr.name == "scale":
+                scale_val = attr.f
+
+        kb_arr = numpy_helper.to_array(inits[kb[2]])
+        vb_arr = numpy_helper.to_array(inits[vb[2]])
+        if qb:
+            qb_arr = numpy_helper.to_array(inits[qb[2]])
+            q_src = qb[1]
+        else:
+            # Constant Q initializer (e.g. learned object queries [1, S_q, D]): zero bias slice for Q
+            if q_in not in inits:
+                continue
+            q_dim = inits[q_in].dims[-1]
+            qb_arr = np.zeros((q_dim,), dtype=kb_arr.dtype)
+            q_src = q_in
+
+        k_src = kb[1]
+        v_src = vb[1]
+        bias_cat = np.concatenate([qb_arr, kb_arr, vb_arr], axis=0).copy()
+        bias_name = f"{n.name}_qkv_bias"
+        inits[bias_name] = numpy_helper.from_array(bias_cat, name=bias_name)
+
+        # Check if Q, K, V are all MatMuls sharing the exact same input tensor -> fuse into `com.microsoft.Attention`
+        qmm = unpack_matmul(q_src) if qb else None
+        kmm = unpack_matmul(k_src)
+        vmm = unpack_matmul(v_src)
+        if qmm and kmm and vmm and qmm[1] == kmm[1] == vmm[1]:
+            shared_x = qmm[1]
+            wq = numpy_helper.to_array(inits[qmm[2]])
+            wk = numpy_helper.to_array(inits[kmm[2]])
+            wv = numpy_helper.to_array(inits[vmm[2]])
+            w_qkv = np.concatenate([wq, wk, wv], axis=1).copy()
+            w_name = f"{n.name}_qkv_weight"
+            inits[w_name] = numpy_helper.from_array(w_qkv, name=w_name)
+            attrs: dict[str, Any] = {
+                "num_heads": num_heads,
+                "scale": scale_val,
+            }
+            if not (wq.shape[1] == wk.shape[1] == wv.shape[1]):
+                attrs["qkv_hidden_sizes"] = [int(wq.shape[1]), int(wk.shape[1]), int(wv.shape[1])]
+            rep5[i] = [
+                helper.make_node(
+                    "Attention",
+                    inputs=[shared_x, w_name, bias_name],
+                    outputs=list(n.output),
+                    name=f"Attn_{attn_packed_count}",
+                    domain="com.microsoft",
+                    **attrs,
+                )
+            ]
+            skip5.update([qb[0], kb[0], vb[0], qmm[0], kmm[0], vmm[0], i])
+            attn_packed_count += 1
+            mha_bias_count += 3
+        else:
+            n.input[0] = q_src
+            n.input[1] = k_src
+            n.input[2] = v_src
+            n.input.append(bias_name)
+            if qb:
+                skip5.add(qb[0])
+                mha_bias_count += 1
+            skip5.add(kb[0])
+            skip5.add(vb[0])
+            mha_bias_count += 2
+
+    nodes5: list[onnx.NodeProto] = []
+    for i, n in enumerate(nodes4):
+        if i in rep5:
+            nodes5.extend(rep5[i])
+        elif i not in skip5:
+            nodes5.append(n)
+    nodes5, inits = prune_dead(nodes5, inits, out_names)
+
+    # Pass 6: Deduplicate identical Cast ops on the same input tensor & target dtype
+    cast_seen: dict[tuple[str, int], str] = {}
+    cast_alias: dict[str, str] = {}
+    nodes6: list[onnx.NodeProto] = []
+    dedup_casts = 0
+    for nd in nodes5:
+        for k in range(len(nd.input)):
+            inp = nd.input[k]
+            if inp in cast_alias:
+                nd.input[k] = cast_alias[inp]
+        if nd.op_type == "Cast" and nd.output[0] not in out_names:
+            to_type = next((a.i for a in nd.attribute if a.name == "to"), 0)
+            key = (nd.input[0], to_type)
+            if key in cast_seen:
+                cast_alias[nd.output[0]] = cast_seen[key]
+                dedup_casts += 1
+                continue
+            cast_seen[key] = nd.output[0]
+        nodes6.append(nd)
+
+    # Pass 7: Fold constant 1D biases across purely-additive iterative coordinate refinement heads
+    # (Add(mm1, b1) + Add(mm2, b2) + Add(mm3, b3) + Add(mm4, b4) -> mm1 + mm2 + mm3 + (mm4 + (b1+b2+b3+b4)))
+    prod, cons = build_maps(nodes6)
+    folded_ref_biases = 0
+    if "raw_coords" in prod:
+        _, final_add = prod["raw_coords"]
+        if final_add.op_type == "Add":
+            # Collect all single-consumer Add(x, bias_1d[2]) leaves feeding into raw_coords via Add/Cast chain
+            bias_leaves: list[tuple[int, onnx.NodeProto, str, str]] = []
+
+            def collect_bias_leaves(tname: str) -> None:
+                if tname not in prod or len(cons.get(tname, [])) != 1:
+                    return
+                idx_p, pn = prod[tname]
+                if pn.op_type == "Cast":
+                    collect_bias_leaves(pn.input[0])
+                elif pn.op_type == "Add":
+                    a, b = pn.input[0], pn.input[1]
+                    if b in inits and list(inits[b].dims) == [2] and a not in inits:
+                        bias_leaves.append((idx_p, pn, a, b))
+                    elif a in inits and list(inits[a].dims) == [2] and b not in inits:
+                        bias_leaves.append((idx_p, pn, b, a))
+                    else:
+                        collect_bias_leaves(a)
+                        collect_bias_leaves(b)
+
+            collect_bias_leaves(final_add.input[0])
+            collect_bias_leaves(final_add.input[1])
+            # Keep the FP32 bias leaf (last refinement head) and fold the earlier FP16 leaves into it
+            fp32_leaves = [x for x in bias_leaves if inits[x[3]].data_type == TensorProto.FLOAT]
+            fp16_leaves = [x for x in bias_leaves if inits[x[3]].data_type == TensorProto.FLOAT16]
+            if len(fp32_leaves) == 1 and len(fp16_leaves) >= 1:
+                _, _, _, target_b_name = fp32_leaves[0]
+                summed_b = numpy_helper.to_array(inits[target_b_name]).astype(np.float64)
+                bypass: dict[str, str] = {}
+                drop7: set[int] = set()
+                for idx_l, ln, x_in, b_in in fp16_leaves:
+                    summed_b += numpy_helper.to_array(inits[b_in]).astype(np.float64)
+                    bypass[ln.output[0]] = x_in
+                    drop7.add(idx_l)
+                    folded_ref_biases += 1
+                inits[target_b_name] = numpy_helper.from_array(
+                    summed_b.astype(np.float32), name=target_b_name
+                )
+                for nd in nodes6:
+                    for k in range(len(nd.input)):
+                        if nd.input[k] in bypass:
+                            nd.input[k] = bypass[nd.input[k]]
+                nodes6 = [nd for idx, nd in enumerate(nodes6) if idx not in drop7]
+
+    nodes6, inits = prune_dead(nodes6, inits, out_names)
+    print(
+        f"  Fused transformer contrib ops: MHA={mha_count - attn_packed_count}, "
+        f"Attn(packedQKV)={attn_packed_count}, BiasGelu={bg_count}, "
+        f"SkipLN={sln_count + pos_sln_count} (biasAbsorb={sln_bias_count}), "
+        f"mhaBiasAbsorb={mha_bias_count}, refBiasFold={folded_ref_biases}, "
+        f"dedupCast={dedup_casts} ({len(model.graph.node)} -> {len(nodes6)} nodes)"
+    )
 
     g = helper.make_graph(
-        nodes3,
+        nodes6,
         model.graph.name,
         list(model.graph.input),
         list(model.graph.output),

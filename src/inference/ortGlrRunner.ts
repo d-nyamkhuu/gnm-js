@@ -14,7 +14,6 @@ export interface OrtGlrCapabilities {
 }
 
 const GLR_SIZE = 448;
-const GLR_INPUT_LEN = 3 * GLR_SIZE * GLR_SIZE; // 602,112
 const GLR_LANDMARKS = 729;
 const COORDS_BYTES = GLR_LANDMARKS * 2 * 4; // 5,832 bytes
 const VARS_BYTES = GLR_LANDMARKS * 1 * 4; // 2,916 bytes
@@ -121,6 +120,7 @@ export class OrtGlrSession {
   private readonly session: OrtTypes.InferenceSession;
   readonly provider: ActiveAccelerator;
   readonly graphCaptureEnabled: boolean;
+  readonly inputSize: number;
   private readonly gpuDevice: GPUDevice | null;
   private readonly rgbaNormalizer: GpuRgbaNormalizer | null;
 
@@ -143,30 +143,34 @@ export class OrtGlrSession {
     session: OrtTypes.InferenceSession,
     provider: ActiveAccelerator,
     graphCaptureEnabled: boolean,
-    gpuDevice: GPUDevice | null
+    gpuDevice: GPUDevice | null,
+    inputSize: number
   ) {
     this.ort = ort;
     this.session = session;
     this.provider = provider;
     this.graphCaptureEnabled = graphCaptureEnabled;
     this.gpuDevice = gpuDevice;
+    this.inputSize = inputSize;
+
+    const inputLen = 3 * inputSize * inputSize;
 
     if (provider === 'webgpu' && gpuDevice) {
       let norm: GpuRgbaNormalizer | null = null;
       try {
-        norm = new GpuRgbaNormalizer(gpuDevice);
+        norm = new GpuRgbaNormalizer(gpuDevice, inputSize);
       } catch (err) {
         console.warn('[GLR] GpuRgbaNormalizer init failed, falling back to CPU norm:', err);
       }
       this.rgbaNormalizer = norm;
 
       this.inputGpuBuf = gpuDevice.createBuffer({
-        size: GLR_INPUT_LEN * 4,
+        size: inputLen * 4,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
       });
       this.inputGpuTensor = ort.Tensor.fromGpuBuffer(this.inputGpuBuf, {
         dataType: 'float32',
-        dims: [1, GLR_SIZE, GLR_SIZE, 3],
+        dims: [1, inputSize, inputSize, 3],
       });
 
       if (graphCaptureEnabled) {
@@ -253,6 +257,21 @@ export class OrtGlrSession {
     };
 
     const session = await ort.InferenceSession.create(onnxBytes, options);
+    let detectedSize = GLR_SIZE;
+    try {
+      const meta = (
+        session as unknown as {
+          inputMetadata?: Array<{ shape?: ReadonlyArray<number | string> }>;
+        }
+      ).inputMetadata?.[0];
+      const h = Number(meta?.shape?.[1]);
+      if (Number.isFinite(h) && h >= 128 && h <= 512) {
+        detectedSize = h;
+      }
+    } catch {
+      detectedSize = GLR_SIZE;
+    }
+
     let gpuDevice: GPUDevice | null = null;
     if (provider === 'webgpu') {
       const maybeDevice = (
@@ -266,7 +285,14 @@ export class OrtGlrSession {
       throw new Error('GPUDevice unavailable for graph capture');
     }
 
-    return new OrtGlrSession(ort, session, provider, provider === 'webgpu' && enableGraphCapture, gpuDevice);
+    return new OrtGlrSession(
+      ort,
+      session,
+      provider,
+      provider === 'webgpu' && enableGraphCapture,
+      gpuDevice,
+      detectedSize
+    );
   }
 
   /**
@@ -294,12 +320,14 @@ export class OrtGlrSession {
   }
 
   private async runNhwcImpl(nhwc: Float32Array): Promise<{ coords: Float32Array; vars: Float32Array }> {
+    const expectedLen = 3 * this.inputSize * this.inputSize;
+    const view = nhwc.length === expectedLen ? nhwc : nhwc.subarray(0, expectedLen);
     if (this.provider === 'webgpu' && this.gpuDevice && this.inputGpuBuf && this.inputGpuTensor) {
-      this.gpuDevice.queue.writeBuffer(this.inputGpuBuf, 0, nhwc.buffer, nhwc.byteOffset, nhwc.byteLength);
+      this.gpuDevice.queue.writeBuffer(this.inputGpuBuf, 0, view.buffer, view.byteOffset, view.byteLength);
       return this.executeOnGpuInput();
     }
 
-    const inputTensor = new this.ort.Tensor('float32', nhwc, [1, GLR_SIZE, GLR_SIZE, 3]);
+    const inputTensor = new this.ort.Tensor('float32', view, [1, this.inputSize, this.inputSize, 3]);
     let results: OrtTypes.InferenceSession.OnnxValueMapType | null = null;
     try {
       results = await this.session.run({ image_nhwc: inputTensor });

@@ -1,4 +1,4 @@
-const MODEL_CACHE_NAME = 'gnm-js-models-v8';
+const MODEL_CACHE_NAME = 'gnm-js-models-v9';
 let cleanedOldCaches = false;
 
 export interface FetchProgress {

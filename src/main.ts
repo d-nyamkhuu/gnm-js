@@ -6,6 +6,7 @@ import { OpenXRSignalPostprocessor } from './gnm/openxrPostprocess';
 import { GlrPredictor } from './inference/glrPredictor';
 import { HF_MODEL_URLS, fetchCachedBinary } from './inference/modelCache';
 import { OpenXRExpressionMapper } from './inference/openxrMapper';
+import { ThermalGovernor } from './inference/thermalGovernor';
 import { LandmarkOverlayRenderer } from './ui/landmarkOverlay';
 import { OpenXRRigControls } from './ui/rigControls';
 import type { FrameMetricSample } from './dev/remoteAgent';
@@ -15,6 +16,8 @@ type InputMode = 'none' | 'camera' | 'video' | 'image';
 class GnmWebApp {
   private readonly avatarScene: OpenXRAvatarScene;
   private readonly rigControls: OpenXRRigControls;
+  private readonly isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+  private readonly thermalGovernor = new ThermalGovernor(this.isMobile, false);
 
   private landmarkModel: GnmLandmarkModel | null = null;
   private glr: GlrPredictor | null = null;
@@ -29,6 +32,7 @@ class GnmWebApp {
   private inferenceActive = false;
   private inferenceLoopToken = 0;
   private pendingImageFrame = false;
+  private nextAllowedInferAt = 0;
 
   // Settings
   private mirror = true;
@@ -63,6 +67,9 @@ class GnmWebApp {
   private readonly drawer = document.getElementById('controls-drawer')!;
   private readonly chkMirror = document.getElementById('chk-mirror') as HTMLInputElement;
   private readonly chkManual = document.getElementById('chk-manual-mode') as HTMLInputElement;
+  private readonly chkThermalPacing = document.getElementById(
+    'chk-thermal-pacing'
+  ) as HTMLInputElement | null;
 
   private readonly diagGlr = document.getElementById('diag-glr')!;
   private readonly diagMapper = document.getElementById('diag-mapper')!;
@@ -381,6 +388,14 @@ class GnmWebApp {
       this.calibrateIdentity = chkId.checked;
     });
 
+    if (this.chkThermalPacing) {
+      this.chkThermalPacing.checked = this.thermalGovernor.isEnabled();
+      this.chkThermalPacing.addEventListener('change', () => {
+        this.thermalGovernor.setEnabled(this.chkThermalPacing!.checked);
+        this.nextAllowedInferAt = 0;
+      });
+    }
+
     this.chkManual.addEventListener('change', () => {
       this.manualMode = this.chkManual.checked;
     });
@@ -561,6 +576,8 @@ class GnmWebApp {
     this.glr?.resetTracking();
     this.fitter?.reset();
     this.postprocessor.reset();
+    this.thermalGovernor.reset();
+    this.nextAllowedInferAt = 0;
     this.frameTimes = [];
   }
 
@@ -572,6 +589,7 @@ class GnmWebApp {
     let videoFrameSeq = 0;
     let lastProcessedSeq = -1;
     let stepInFlight = false;
+    let cooldownTimer: number | null = null;
 
     const vidWithRvfc = this.videoEl as HTMLVideoElement & {
       requestVideoFrameCallback?: (cb: () => void) => number;
@@ -580,12 +598,22 @@ class GnmWebApp {
 
     const kick = () => {
       if (!this.inferenceActive || token !== this.inferenceLoopToken || stepInFlight) return;
+      const waitMs = this.nextAllowedInferAt - performance.now();
+      if (waitMs > 1.5) {
+        if (cooldownTimer === null) {
+          cooldownTimer = window.setTimeout(() => {
+            cooldownTimer = null;
+            kick();
+          }, waitMs);
+        }
+        return;
+      }
       void step();
     };
 
     // Keep requestVideoFrameCallback continuously armed while video/camera is active
-    // so frames arriving DURING GPU inference are tracked immediately instead of
-    // missing the cadence and stalling an extra 40-60 ms waiting for the next frame.
+    // so frames arriving DURING GPU inference or thermal cooldown are tracked immediately
+    // as soon as the next inference slot opens.
     if ((this.inputMode === 'camera' || this.inputMode === 'video') && hasRvfc) {
       const onVideoFrame = () => {
         if (!this.inferenceActive || token !== this.inferenceLoopToken) return;
@@ -599,12 +627,18 @@ class GnmWebApp {
     const scheduleFallback = () => {
       if (!this.inferenceActive || token !== this.inferenceLoopToken) return;
       if ((this.inputMode === 'camera' || this.inputMode === 'video') && hasRvfc) {
-        // If a newer frame already arrived while GPU was busy, process it on the
-        // next micro-turn (yield 0ms so Three.js / compositor can paint cleanly).
+        // If a newer frame already arrived while GPU was busy, schedule after any
+        // thermal cooldown (or yield 0ms so Three.js / compositor can paint cleanly).
         if (videoFrameSeq !== lastProcessedSeq) {
-          setTimeout(kick, 0);
+          const waitMs = Math.max(0, this.nextAllowedInferAt - performance.now());
+          if (cooldownTimer === null) {
+            cooldownTimer = window.setTimeout(() => {
+              cooldownTimer = null;
+              kick();
+            }, waitMs);
+          }
         }
-        // Otherwise stay idle until onVideoFrame wakes us cleanly at the next 30 Hz frame.
+        // Otherwise stay idle until onVideoFrame wakes us cleanly at the next camera frame.
       } else {
         requestAnimationFrame(kick);
       }
@@ -659,13 +693,14 @@ class GnmWebApp {
           if (isNewFrame) {
             lastVideoTime = curTime;
             lastProcessedSeq = seqAtStart;
-            await this.processSingleFrame(
+            const res = await this.processSingleFrame(
               this.videoEl,
               this.videoEl.videoWidth,
               this.videoEl.videoHeight,
               false
             );
             lastInferEnd = performance.now();
+            this.nextAllowedInferAt = res.cooldownMs > 0 ? lastInferEnd + res.cooldownMs : 0;
           }
         }
       } catch (err) {
@@ -692,8 +727,10 @@ class GnmWebApp {
     srcW: number,
     srcH: number,
     isStaticImage: boolean
-  ): Promise<void> {
-    if (!this.glr || !this.mapper || !this.fitter) return;
+  ): Promise<{ glrMs: number; totalMs: number; cooldownMs: number }> {
+    if (!this.glr || !this.mapper || !this.fitter) {
+      return { glrMs: 0, totalMs: 0, cooldownMs: 0 };
+    }
 
     const frameStart = performance.now();
     const glrPred = await this.glr.predictFrame(source, srcW, srcH, {
@@ -706,6 +743,9 @@ class GnmWebApp {
 
     if (!glrPred.valid) {
       const totalMs = performance.now() - frameStart;
+      const cooldownMs = isStaticImage
+        ? 0
+        : this.thermalGovernor.recordFrame(glrPred.inferenceMs, totalMs);
       this.updateFrameRate(totalMs, isStaticImage);
       this.diagGlrMs.textContent = `${glrPred.inferenceMs.toFixed(1)} ms`;
       this.diagSigma.textContent = Number.isFinite(glrPred.medianNormalizedSigma)
@@ -720,7 +760,7 @@ class GnmWebApp {
         sigma: glrPred.medianNormalizedSigma,
         valid: false,
       });
-      return;
+      return { glrMs: glrPred.inferenceMs, totalMs, cooldownMs };
     }
 
     const fit = this.fitter.fit(glrPred.imageCoords, glrPred.imageSigmas, srcW, srcH, {
@@ -762,12 +802,18 @@ class GnmWebApp {
     }
 
     const totalMs = performance.now() - frameStart;
+    const cooldownMs = isStaticImage
+      ? 0
+      : this.thermalGovernor.recordFrame(glrPred.inferenceMs, totalMs);
     this.updateFrameRate(totalMs, isStaticImage);
     this.diagGlrMs.textContent = `${glrPred.inferenceMs.toFixed(1)} ms`;
     this.diagFitMs.textContent = `${fit.fitMs.toFixed(2)} ms`;
     this.diagMapMs.textContent = `${mapped.mapMs.toFixed(2)} ms`;
     this.diagSigma.textContent = glrPred.medianNormalizedSigma.toFixed(4);
-    this.diagStatus.textContent = this.glr.zeroCopyVideoActive ? 'Tracking (GPUNorm)' : 'Tracking';
+    const gov = this.thermalGovernor.getStatusSummary();
+    const govTag = gov.state === 'off' ? '' : ` · ${gov.state}`;
+    this.diagStatus.textContent =
+      (this.glr.zeroCopyVideoActive ? 'Tracking (GPUNorm)' : 'Tracking') + govTag;
     this.frameMetricsListener?.({
       t: performance.now(),
       glrMs: glrPred.inferenceMs,
@@ -777,6 +823,7 @@ class GnmWebApp {
       sigma: glrPred.medianNormalizedSigma,
       valid: true,
     });
+    return { glrMs: glrPred.inferenceMs, totalMs, cooldownMs };
   }
 
   private updateFrameRate(totalMs: number, isStaticImage: boolean): void {
@@ -808,6 +855,7 @@ class GnmWebApp {
       status: this.diagStatus.textContent,
       zeroCopyGpuNorm: this.glr?.zeroCopyVideoActive ?? false,
       showLandmarks: this.showLandmarks,
+      thermalGovernor: this.thermalGovernor.getStatusSummary(),
     };
   }
 
@@ -816,6 +864,7 @@ class GnmWebApp {
     mirror?: boolean;
     enablePostprocess?: boolean;
     calibrateIdentity?: boolean;
+    thermalPacing?: boolean;
     forceWasm?: boolean;
   }): Promise<void> {
     if (typeof opts.showLandmarks === 'boolean') {
@@ -835,13 +884,22 @@ class GnmWebApp {
     if (typeof opts.calibrateIdentity === 'boolean') {
       this.calibrateIdentity = opts.calibrateIdentity;
     }
+    if (typeof opts.thermalPacing === 'boolean') {
+      this.thermalGovernor.setEnabled(opts.thermalPacing);
+      if (this.chkThermalPacing) this.chkThermalPacing.checked = opts.thermalPacing;
+      this.nextAllowedInferAt = 0;
+    }
     if (typeof opts.forceWasm === 'boolean') {
       this.chkForceWasm.checked = opts.forceWasm;
       await this.switchGlrBackend(!opts.forceWasm);
     }
   }
 
-  async runFullPipelineBench(durationSec = 10, warmupFrames = 5): Promise<{
+  async runFullPipelineBench(
+    durationSec = 10,
+    warmupFrames = 5,
+    targetFps = 30
+  ): Promise<{
     frames: number;
     elapsedSec: number;
     effectiveFps: number;
@@ -864,12 +922,19 @@ class GnmWebApp {
       await this.processSingleFrame(this.imageEl, w, h, false);
     }
 
+    const frameBudgetMs = targetFps > 0 ? 1000 / targetFps : 0;
     const start = performance.now();
     const endAt = start + durationSec * 1000;
     let frames = 0;
     while (performance.now() < endAt) {
-      await this.processSingleFrame(this.imageEl, w, h, false);
+      const fStart = performance.now();
+      const res = await this.processSingleFrame(this.imageEl, w, h, false);
       frames++;
+      const capRem = frameBudgetMs > 0 ? frameBudgetMs - (performance.now() - fStart) : 0;
+      const waitMs = Math.max(capRem, res.cooldownMs);
+      if (waitMs > 1.5) {
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
     }
     const elapsedSec = (performance.now() - start) / 1000;
     this.avatarScene.setTrackingActive(false);

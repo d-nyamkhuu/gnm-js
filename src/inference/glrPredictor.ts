@@ -182,6 +182,7 @@ export class GlrPredictor {
   }
 
   private async runWarmupSelfTest(validationImage?: HTMLImageElement | null): Promise<void> {
+    const modelSize = this.ortSession.inputSize;
     if (validationImage && validationImage.naturalWidth > 0 && validationImage.naturalHeight > 0) {
       const roi = buildInitialCenteredRoi(
         validationImage.naturalWidth,
@@ -195,7 +196,8 @@ export class GlrPredictor {
         roi,
         this.scratchCanvas,
         this.scratchCtx,
-        this.inputNchw
+        this.inputNchw,
+        modelSize
       );
     } else {
       this.inputNchw.fill(0);
@@ -315,17 +317,29 @@ export class GlrPredictor {
       );
       if (nextRoi) {
         if (this.trackedRoi && !isBootstrap) {
-          const a = 0.45;
           const prev = this.trackedRoi.source;
           const next = nextRoi.source;
-          const side = prev.width * (1 - a) + next.width * a;
-          const cx = (prev.x + prev.width * 0.5) * (1 - a) + (next.x + next.width * 0.5) * a;
-          const cy = (prev.y + prev.height * 0.5) * (1 - a) + (next.y + next.height * 0.5) * a;
-          this.trackedRoi = {
-            source: { x: cx - side * 0.5, y: cy - side * 0.5, width: side, height: side },
-            destSize: GLR_INPUT_SIZE,
-            scale: GLR_INPUT_SIZE / side,
-          };
+          const prevCx = prev.x + prev.width * 0.5;
+          const prevCy = prev.y + prev.height * 0.5;
+          const nextCx = next.x + next.width * 0.5;
+          const nextCy = next.y + next.height * 0.5;
+          const relDx = Math.abs(nextCx - prevCx) / Math.max(1, prev.width);
+          const relDy = Math.abs(nextCy - prevCy) / Math.max(1, prev.height);
+          const relDs = Math.abs(next.width - prev.width) / Math.max(1, prev.width);
+
+          // Deadband hysteresis: ignore sub-pixel FP16 landmark noise when the head
+          // is still so the crop stays 100% locked instead of oscillating in a loop.
+          if (relDx >= 0.015 || relDy >= 0.015 || relDs >= 0.025) {
+            const a = 0.28;
+            const side = prev.width * (1 - a) + next.width * a;
+            const cx = prevCx * (1 - a) + nextCx * a;
+            const cy = prevCy * (1 - a) + nextCy * a;
+            this.trackedRoi = {
+              source: { x: cx - side * 0.5, y: cy - side * 0.5, width: side, height: side },
+              destSize: GLR_INPUT_SIZE,
+              scale: GLR_INPUT_SIZE / side,
+            };
+          }
         } else {
           this.trackedRoi = nextRoi;
         }
@@ -374,9 +388,10 @@ export class GlrPredictor {
     srcHeight: number,
     roi: CropRoi
   ): Promise<GlrPrediction> {
+    const modelSize = this.ortSession.inputSize;
     let rawResult: { coords: Float32Array; vars: Float32Array } | null = null;
 
-    // Fast zero-leak path on WebGPU: Canvas upright crop -> 800 KB RGBA upload -> GPU normalize shader
+    // Fast zero-leak path on WebGPU: Canvas upright crop -> RGBA upload -> GPU normalize shader
     if (this.accelerator === 'webgpu') {
       const rgba = extractRoiRgba(
         source,
@@ -384,7 +399,8 @@ export class GlrPredictor {
         srcHeight,
         roi,
         this.scratchCanvas,
-        this.scratchCtx
+        this.scratchCtx,
+        modelSize
       );
       rawResult = await this.ortSession.runRgbaGpu(rgba);
     }
@@ -397,7 +413,8 @@ export class GlrPredictor {
         roi,
         this.scratchCanvas,
         this.scratchCtx,
-        this.inputNchw
+        this.inputNchw,
+        modelSize
       );
       rawResult = await this.ortSession.runNhwc(this.inputNchw);
     }

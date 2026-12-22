@@ -1,26 +1,22 @@
-const GLR_SIZE = 448;
-const PLANE_SIZE = GLR_SIZE * GLR_SIZE; // 200,704 pixels
-const RGBA_BYTES = PLANE_SIZE * 4; // 802,816 bytes (~784 KB)
-
 /**
  * Zero-leak WebGPU compute shader that unpacks packed `rgba8unorm` (`u32` per
- * pixel, 800 KB total) directly into ImageNet-normalized NCHW `float32`
- * `[1, 3, 448, 448]` on the GPU.
+ * pixel) directly into ImageNet-normalized NHWC `float32` `[1, S, S, 3]` on GPU.
  *
  * Avoids BOTH iOS Safari WebGPU video-texture bugs:
  * - `importExternalTexture(video)` ignores portrait rotation metadata (90° sideways)
  * - `copyExternalImageToTexture(video)` leaks WebKit GPU Process IOSurfaces (~20-30s OOM)
- * While still eliminating the 200,704-pixel JS float loop and cutting CPU->GPU
- * upload bandwidth by 3x (800 KB vs 2.4 MB).
+ * While still eliminating the JS float pixel loop and cutting CPU->GPU
+ * upload bandwidth by 3x.
  */
-const RGBA_TO_NHWC_WGSL = /* wgsl */ `
+function buildRgbaToNhwcWgsl(planeSize: number): string {
+  return /* wgsl */ `
 @group(0) @binding(0) var<storage, read> rgbaBuf: array<u32>;
 @group(0) @binding(1) var<storage, read_write> outBuf: array<f32>;
 
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let idx = gid.x;
-  if (idx >= ${PLANE_SIZE}u) {
+  if (idx >= ${planeSize}u) {
     return;
   }
   let p = rgbaBuf[idx];
@@ -30,43 +26,51 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   outBuf[base + 2u] = f32((p >> 16u) & 255u) * (4.4444447 / 255.0) - (0.406 * 4.4444447);
 }
 `;
+}
 
 export class GpuRgbaNormalizer {
   private readonly device: GPUDevice;
   private readonly pipeline: GPUComputePipeline;
   private readonly bindGroupLayout: GPUBindGroupLayout;
   private readonly rgbaBuffer: GPUBuffer;
+  private readonly planeSize: number;
+  private readonly rgbaBytes: number;
+  private readonly workgroups: number;
   private cachedBindGroup: GPUBindGroup | null = null;
   private cachedOutBuf: GPUBuffer | null = null;
   private disposed = false;
 
-  constructor(device: GPUDevice) {
+  constructor(device: GPUDevice, inputSize = 448) {
     this.device = device;
-    const module = device.createShaderModule({ code: RGBA_TO_NHWC_WGSL });
+    this.planeSize = inputSize * inputSize;
+    this.rgbaBytes = this.planeSize * 4;
+    this.workgroups = Math.ceil(this.planeSize / 256);
+
+    const module = device.createShaderModule({ code: buildRgbaToNhwcWgsl(this.planeSize) });
     this.pipeline = device.createComputePipeline({
       layout: 'auto',
       compute: { module, entryPoint: 'main' },
     });
     this.bindGroupLayout = this.pipeline.getBindGroupLayout(0);
     this.rgbaBuffer = device.createBuffer({
-      size: RGBA_BYTES,
+      size: this.rgbaBytes,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     });
   }
 
   /**
-   * Uploads 800 KB RGBA uint8 pixels and converts them on-GPU to normalized
-   * NCHW float32 `[1, 3, 448, 448]` in `outGpuBuffer`. Zero per-frame GPU allocations.
+   * Uploads RGBA uint8 pixels and converts them on-GPU to normalized
+   * NHWC float32 `[1, S, S, 3]` in `outGpuBuffer`. Zero per-frame GPU allocations.
    */
   uploadAndNormalize(rgba: Uint8ClampedArray, outGpuBuffer: GPUBuffer): boolean {
-    if (this.disposed || rgba.byteLength < RGBA_BYTES) return false;
+    if (this.disposed || rgba.byteLength < this.rgbaBytes) return false;
     try {
       this.device.queue.writeBuffer(
         this.rgbaBuffer,
         0,
         rgba.buffer,
         rgba.byteOffset,
-        RGBA_BYTES
+        this.rgbaBytes
       );
 
       if (!this.cachedBindGroup || this.cachedOutBuf !== outGpuBuffer) {
@@ -84,7 +88,7 @@ export class GpuRgbaNormalizer {
       const pass = encoder.beginComputePass();
       pass.setPipeline(this.pipeline);
       pass.setBindGroup(0, this.cachedBindGroup);
-      pass.dispatchWorkgroups(Math.ceil(PLANE_SIZE / 256), 1, 1); // 784 workgroups
+      pass.dispatchWorkgroups(this.workgroups, 1, 1);
       pass.end();
       this.device.queue.submit([encoder.finish()]);
       return true;
