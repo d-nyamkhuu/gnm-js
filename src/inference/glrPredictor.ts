@@ -152,10 +152,17 @@ export class GlrPredictor {
       }
     }
 
-    // 2. Fallback path: ONNX Runtime Web (WebGPU -> WASM SIMD)
+    // 2. Fallback path: ONNX Runtime Web (WebGPU -> multi-threaded WASM SIMD)
     const [onnxBytes, caps] = await Promise.all([loadOnnxBytes(), initOrtRuntime(preferWebGpu)]);
-    const wasmTag = `WASM ${caps.threadCount}T`;
-    const envTag = `coi=${caps.crossOriginIsolated ? 1 : 0} jspi=${caps.jspi ? 1 : 0} thr=${caps.threadCount} gpu=${caps.webgpu ? 1 : 0} f16=${caps.shaderF16 ? 1 : 0}`;
+    const isIos =
+      /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const hw = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 1;
+    const wasmFallbackThreads = caps.crossOriginIsolated
+      ? Math.min(isIos ? 2 : caps.isMobile ? 4 : 8, Math.max(2, hw))
+      : 1;
+    const wasmTag = `WASM ${wasmFallbackThreads}T`;
+    const envTag = `coi=${caps.crossOriginIsolated ? 1 : 0} jspi=${caps.jspi ? 1 : 0} thr=${wasmFallbackThreads} gpu=${caps.webgpu ? 1 : 0} f16=${caps.shaderF16 ? 1 : 0}`;
 
     const attempts: Array<{
       provider: ActiveAccelerator;
@@ -165,6 +172,14 @@ export class GlrPredictor {
     }> = [];
 
     if (preferWebGpu && caps.webgpu) {
+      if (!isIos) {
+        attempts.push({
+          provider: 'webgpu',
+          graphCapture: true,
+          label: caps.shaderF16 ? 'ORT WebGPU FP16 (GC)' : 'ORT WebGPU (GC)',
+          shortLabel: 'WebGPU GC',
+        });
+      }
       attempts.push({
         provider: 'webgpu',
         graphCapture: false,

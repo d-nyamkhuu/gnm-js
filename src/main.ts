@@ -131,9 +131,32 @@ class GnmWebApp {
     this.syncModeButtons();
 
     try {
-      this.setLoader(3, 'Initializing WebGPU 3D Viewport…', 'Native Metal WebGPU renderer (zero WebGL)');
+      this.setLoader(3, 'Initializing 3D OpenXR Viewport…', 'Hardware-accelerated 3D avatar stage');
       const sharedGpuDevice = await this.avatarScene.init();
       this.overlay = new LandmarkOverlayRenderer(this.overlayCanvas);
+
+      // When no ?mode= override is provided, auto-pick GNM HQ on WebGPU shader-f16 GPUs
+      // and Turbo 60 on devices without WebGPU shader-f16 (Firefox, older laptops/Android, CPU-only)
+      // so EVERY computer & phone launches at smooth real-time FPS out of the box.
+      const explicitMode = new URLSearchParams(window.location.search).get('mode');
+      if (!explicitMode && !this.chkForceWasm.checked) {
+        let hasWebGpuF16 = Boolean(sharedGpuDevice?.features.has('shader-f16'));
+        if (!hasWebGpuF16) {
+          try {
+            const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;
+            const adapter = gpu
+              ? await gpu.requestAdapter({ powerPreference: 'high-performance' })
+              : null;
+            hasWebGpuF16 = Boolean(adapter?.features.has('shader-f16'));
+          } catch {
+            hasWebGpuF16 = false;
+          }
+        }
+        if (!hasWebGpuF16) {
+          this.trackerMode = 'turbo';
+          this.syncModeButtons();
+        }
+      }
 
       if (this.trackerMode === 'turbo') {
         this.avatarScene.setTargetRenderFps(60);
@@ -144,7 +167,7 @@ class GnmWebApp {
         );
         await this.ensureMediaPipeTracker();
       } else {
-        this.avatarScene.setTargetRenderFps(30);
+        this.avatarScene.setTargetRenderFps(this.isMobile ? 30 : 60);
         await this.ensureGnmEngine(sharedGpuDevice);
       }
       this.updateBackendUi();
@@ -316,7 +339,7 @@ class GnmWebApp {
         await this.ensureGnmEngine(this.avatarScene.gpuDevice);
       }
       this.trackerMode = mode;
-      this.avatarScene.setTargetRenderFps(mode === 'turbo' ? 60 : 30);
+      this.avatarScene.setTargetRenderFps(mode === 'turbo' || !this.isMobile ? 60 : 30);
       this.resetTrackers();
       this.syncModeButtons();
       this.updateBackendUi();
@@ -351,8 +374,7 @@ class GnmWebApp {
       this.runtimeBadge.textContent = this.mpTracker.shortBadgeLabel;
       this.diagGlr.textContent = this.mpTracker.backendLabel;
       this.diagMapper.textContent = 'ARKit→OpenXR (52→68)';
-      this.diagWebGpuNote.textContent =
-        this.avatarScene.rendererBackend === 'WebGPU' ? 'Avatar WebGPU 60Hz' : 'Avatar WebGL2';
+      this.diagWebGpuNote.textContent = `Avatar ${this.avatarScene.rendererBackend} 60Hz`;
       this.diagStatus.textContent = 'Ready';
       return;
     }
@@ -363,9 +385,10 @@ class GnmWebApp {
       ? this.glr.shortBadgeLabel
       : `ORT · ${this.glr.shortBadgeLabel}`;
     this.chkForceWasm.checked = this.glr.accelerator === 'wasm';
-    this.diagWebGpuNote.textContent =
+    const note =
       this.glr.fallbackReason ??
       (this.glr.accelerator === 'webgpu' ? 'Native GPU OK' : 'Manual WASM');
+    this.diagWebGpuNote.textContent = `${note} · ${this.avatarScene.rendererBackend}`;
     this.diagStatus.textContent = 'Ready';
   }
 
@@ -667,7 +690,7 @@ class GnmWebApp {
           facingMode: { ideal: this.facingMode },
           width: { ideal: 640 },
           height: { ideal: 480 },
-          frameRate: { ideal: this.trackerMode === 'turbo' ? 60 : 30 },
+          frameRate: { ideal: this.trackerMode === 'turbo' || !this.isMobile ? 60 : 30 },
         },
         audio: false,
       });
@@ -886,7 +909,7 @@ class GnmWebApp {
           const curTime = this.videoEl.currentTime;
           const now = performance.now();
           const seqAtStart = videoFrameSeq;
-          const minGap = this.trackerMode === 'turbo' ? 15 : 33;
+          const minGap = this.trackerMode === 'turbo' || !this.isMobile ? 15 : 33;
           const isNewFrame = hasRvfc
             ? seqAtStart !== lastProcessedSeq
             : curTime !== lastVideoTime || now - lastInferEnd >= minGap;

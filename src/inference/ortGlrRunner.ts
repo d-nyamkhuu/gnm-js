@@ -18,17 +18,26 @@ const GLR_LANDMARKS = 729;
 const COORDS_BYTES = GLR_LANDMARKS * 2 * 4; // 5,832 bytes
 const VARS_BYTES = GLR_LANDMARKS * 1 * 4; // 2,916 bytes
 
-let ortConfigured = false;
-let cachedProbe: { webgpu: boolean; shaderF16: boolean; isMobile: boolean } | null = null;
+let ortBaseConfigured = false;
+let cachedProbe: { webgpu: boolean; shaderF16: boolean; isMobile: boolean; isIos: boolean } | null = null;
 
-function detectMobileDevice(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+function detectPlatform(): { isMobile: boolean; isIos: boolean } {
+  if (typeof navigator === 'undefined') return { isMobile: false, isIos: false };
+  const isIos =
+    /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isMobile = isIos || /Android/i.test(navigator.userAgent);
+  return { isMobile, isIos };
 }
 
-async function probeDevice(): Promise<{ webgpu: boolean; shaderF16: boolean; isMobile: boolean }> {
+async function probeDevice(): Promise<{
+  webgpu: boolean;
+  shaderF16: boolean;
+  isMobile: boolean;
+  isIos: boolean;
+}> {
   if (cachedProbe) return cachedProbe;
-  const isMobile = detectMobileDevice();
+  const { isMobile, isIos } = detectPlatform();
   let webgpu = false;
   let shaderF16 = false;
   try {
@@ -44,16 +53,17 @@ async function probeDevice(): Promise<{ webgpu: boolean; shaderF16: boolean; isM
     webgpu = false;
     shaderF16 = false;
   }
-  cachedProbe = { webgpu, shaderF16, isMobile };
+  cachedProbe = { webgpu, shaderF16, isMobile, isIos };
   return cachedProbe;
 }
 
 /**
- * Configures ONNX Runtime Web (`./wasm/ort/`) with mobile-safe memory settings:
- * - Prefers `onnxruntime-web/jspi` (`17.9 MB`, zero Asyncify) on Safari 27+ /
- *   Chrome 137+ to avoid WebKit OMG JIT memory runaway on 1.5 MB Asyncify functions.
- * - Keeps `numThreads = 1` on WebGPU so Emscripten does not spawn unused pthread
- *   WASM workers (~250-350 MB RAM saved on iOS Safari).
+ * Configures ONNX Runtime Web (`./wasm/ort/`) fairly for every platform:
+ * - Prefers `onnxruntime-web/jspi` on browsers with WebAssembly JSPI (Chrome 137+,
+ *   Safari 27+, Firefox 153+) and falls back cleanly to Asyncify elsewhere.
+ * - Uses 1 WASM thread only while running WebGPU (avoids idle worker overhead), and
+ *   always restores full multi-threaded SIMD WASM when falling back to CPU:
+ *   up to 8 threads on Windows/macOS/Linux desktop, 4 on Android, 2 on iOS.
  */
 export async function initOrtRuntime(preferWebGpu = true): Promise<OrtGlrCapabilities> {
   const [ort, probe] = await Promise.all([loadOrtModule(), probeDevice()]);
@@ -61,20 +71,22 @@ export async function initOrtRuntime(preferWebGpu = true): Promise<OrtGlrCapabil
   const hw = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 1;
 
   const willUseWebGpu = preferWebGpu && probe.webgpu;
+  const maxThreads = probe.isIos ? 2 : probe.isMobile ? 4 : 8;
   const targetThreads = willUseWebGpu
     ? 1
     : coi
-      ? Math.min(probe.isMobile ? 2 : 4, Math.max(2, hw))
+      ? Math.min(maxThreads, Math.max(2, hw))
       : 1;
 
-  if (!ortConfigured) {
+  if (!ortBaseConfigured) {
     ort.env.wasm.wasmPaths = new URL('./wasm/ort/', window.location.href).href;
-    ort.env.wasm.numThreads = targetThreads;
     ort.env.wasm.simd = true;
     ort.env.wasm.proxy = false;
     ort.env.logLevel = 'error';
-    ortConfigured = true;
+    ortBaseConfigured = true;
   }
+  // Always update numThreads so falling back from WebGPU -> WASM never gets stuck at 1 thread!
+  ort.env.wasm.numThreads = targetThreads;
 
   return {
     crossOriginIsolated: coi,
@@ -231,19 +243,24 @@ export class OrtGlrSession {
     await initOrtRuntime(provider === 'webgpu');
     const ort = await loadOrtModule();
 
+    const probe = await probeDevice();
     // `preferredLayout: 'NHWC'` unlocks ORT WebGPU's `NhwcFusedConv` + `conv2d_mm`
-    // tiled vec4 FP16 shaders for the 49-conv MobileNet stem (61% of total FLOPs!),
-    // while `'simple'` buffer caching prevents iOS Safari Jetsam memory growth.
+    // tiled vec4 shaders. Keep default fast bucketed buffer caching on Windows/macOS/Linux/Android,
+    // and use `'simple'` only on iOS Safari to prevent Jetsam OOM.
     const ep: OrtTypes.InferenceSession.ExecutionProviderConfig =
       provider === 'webgpu'
         ? ({
             name: 'webgpu',
             preferredLayout: 'NHWC',
-            enableMatmulFp32Accumulation: false,
+            enableMatmulFp32Accumulation: !probe.shaderF16,
             validationMode: 'disabled',
-            storageBufferCacheMode: 'simple',
-            uniformBufferCacheMode: 'simple',
-            defaultBufferCacheMode: 'simple',
+            ...(probe.isIos
+              ? {
+                  storageBufferCacheMode: 'simple',
+                  uniformBufferCacheMode: 'simple',
+                  defaultBufferCacheMode: 'simple',
+                }
+              : {}),
           } as OrtTypes.InferenceSession.ExecutionProviderConfig)
         : 'wasm';
 

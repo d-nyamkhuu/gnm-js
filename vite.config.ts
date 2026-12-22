@@ -58,13 +58,18 @@ export default defineConfig({
     port: 5173,
     allowedHosts: isRemoteDev ? true : undefined,
     hmr: isRemoteDev ? false : undefined,
-    headers: isRemoteDev
-      ? {
-          'Cross-Origin-Embedder-Policy': 'require-corp',
-          'Cross-Origin-Opener-Policy': 'same-origin',
-          'Cross-Origin-Resource-Policy': 'same-origin',
-        }
-      : undefined,
+    headers: {
+      'Cross-Origin-Embedder-Policy': 'require-corp',
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+    },
+  },
+  preview: {
+    headers: {
+      'Cross-Origin-Embedder-Policy': 'require-corp',
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Resource-Policy': 'same-origin',
+    },
   },
   build: {
     target: 'es2022',

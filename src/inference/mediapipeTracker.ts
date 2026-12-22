@@ -177,15 +177,13 @@ export class MediaPipeTurboTracker {
   }
 
   static async create(options?: { delegate?: 'CPU' | 'GPU' }): Promise<MediaPipeTurboTracker> {
-    const isIos =
-      /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
-      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const params = new URLSearchParams(window.location.search);
     const paramDel = params.get('mpDelegate')?.toUpperCase();
 
-    // On iOS Safari, CPU (WASM SIMD XNNPACK) runs in ~5-8 ms with ZERO WebGL2 context
-    // creation so our Three.js WebGPURenderer stays pure Metal with no GPU contention.
-    let preferred: 'CPU' | 'GPU' = isIos ? 'CPU' : 'GPU';
+    // MediaPipe Face Landmarker is only ~0.15 GFLOPs: WASM SIMD XNNPACK (`CPU`) runs in
+    // 3-8 ms on desktop (Windows/macOS/Linux) and 8-12 ms on mobile (iOS/Android) with ZERO
+    // WebGL2 context clashes, ZERO gl.readPixels stalls, and ZERO ANGLE/SwiftShader freezes.
+    let preferred: 'CPU' | 'GPU' = 'CPU';
     if (options?.delegate === 'CPU' || options?.delegate === 'GPU') {
       preferred = options.delegate;
     } else if (paramDel === 'CPU' || paramDel === 'GPU') {

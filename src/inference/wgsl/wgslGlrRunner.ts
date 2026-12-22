@@ -227,7 +227,10 @@ export class WgslGlrSession {
 
     // Check if op[0] -> op[1] (224x224, 32->192 ReLU) -> op[2] (224x224->112x112 C=192 DW s=2 ReLU)
     // can be Flash-Conv fused to eliminate the 19.3 MB intermediate tensor completely!
+    const hasEnoughWorkgroupMem =
+      (device.limits?.maxComputeWorkgroupStorageSize ?? 16384) >= 12800;
     const canFuseStem =
+      hasEnoughWorkgroupMem &&
       plan.ops.length >= 3 &&
       plan.ops[0].op === 'rgba_conv3x3_s2_relu' &&
       plan.ops[1].op === 'gemm_f16' &&
@@ -726,18 +729,31 @@ export class WgslGlrSession {
     return task;
   }
 
+  private copyExternalFailed = false;
+
   private async runCanvasGpuImpl(
     canvas: HTMLCanvasElement
   ): Promise<{ coords: Float32Array; vars: Float32Array }> {
     if (this.disposed) {
       throw new Error('WgslGlrSession disposed');
     }
-    this.device.queue.copyExternalImageToTexture(
-      { source: canvas },
-      { texture: this.rgbaInTex },
-      [this.inputSize, this.inputSize]
-    );
-    return this.executePassAndReadback();
+    if (!this.copyExternalFailed) {
+      try {
+        this.device.queue.copyExternalImageToTexture(
+          { source: canvas },
+          { texture: this.rgbaInTex },
+          [this.inputSize, this.inputSize]
+        );
+        return this.executePassAndReadback();
+      } catch (err) {
+        console.warn('[WGSL] copyExternalImageToTexture failed, falling back to writeTexture:', err);
+        this.copyExternalFailed = true;
+      }
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('2D context unavailable for writeTexture fallback');
+    const rgba = ctx.getImageData(0, 0, this.inputSize, this.inputSize).data;
+    return this.runRgbaGpuImpl(rgba);
   }
 
   private async runRgbaGpuImpl(

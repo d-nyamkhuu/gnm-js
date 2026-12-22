@@ -121,15 +121,20 @@ export class OpenXRAvatarScene {
   private smoothingLerp = 0.45;
   private rafId = 0;
   private readonly isMobile: boolean;
+  private readonly isIos: boolean;
   private trackingActive = false;
-  private targetRenderFps: 30 | 60 = 30;
+  private targetRenderFps: 30 | 60 = 60;
   private isOrbiting = false;
   private lastRenderMs = 0;
   private initialized = false;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    this.isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+    this.isIos =
+      /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    this.isMobile = this.isIos || /Android/i.test(navigator.userAgent);
+    this.targetRenderFps = this.isMobile ? 30 : 60;
     this.scene = new THREE.Scene();
 
     this.camera = new THREE.PerspectiveCamera(28, 1, 0.05, 25);
@@ -160,19 +165,26 @@ export class OpenXRAvatarScene {
   }
 
   /**
-   * Initializes the renderer (preferring native WebGPURenderer to avoid creating any
-   * WebGL/ANGLE context on iOS Safari) and returns the shared GPUDevice if WebGPU is active.
+   * Initializes the optimal Three.js renderer for each platform:
+   * - Windows / macOS / Linux / Android: battle-tested `WebGLRenderer` (fast 68-morph-target
+   *   shader, zero dual-GPUDevice contention with Pure WGSL compute).
+   * - iOS Safari: native `WebGPURenderer` sharing a single Metal `GPUDevice` with Pure WGSL
+   *   inference (avoids Safari's WebGL/ANGLE-vs-WebGPU context contention).
    */
   async init(): Promise<GPUDevice | null> {
     if (this.initialized) return this.sharedGpuDevice;
     this.initialized = true;
 
     const params = new URLSearchParams(window.location.search);
-    const forceWebgl = params.get('renderer') === 'webgl';
-    const gpu = typeof navigator !== 'undefined' ? (navigator as Navigator & { gpu?: GPU }).gpu : undefined;
+    const rendererParam = params.get('renderer');
+    const forceWebgl = rendererParam === 'webgl';
+    const forceWebgpu = rendererParam === 'webgpu';
+    const preferWebGpuRenderer = (this.isIos && !forceWebgl) || forceWebgpu;
+    const gpu =
+      typeof navigator !== 'undefined' ? (navigator as Navigator & { gpu?: GPU }).gpu : undefined;
 
     let hasUsableWebGpu = false;
-    if (!forceWebgl && gpu) {
+    if (preferWebGpuRenderer && gpu) {
       try {
         const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
         hasUsableWebGpu = Boolean(adapter);
@@ -219,7 +231,8 @@ export class OpenXRAvatarScene {
       this.rendererBackend = 'WebGL2';
     }
 
-    activeRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.25 : 2));
+    // Cap pixel ratio at 1.5x on desktop (avoids 4K/5K Retina fill-rate burn) and 1.25x on mobile
+    activeRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.25 : 1.5));
     activeRenderer.toneMapping = THREE.ACESFilmicToneMapping;
     activeRenderer.toneMappingExposure = 1.08;
     activeRenderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -468,16 +481,10 @@ export class OpenXRAvatarScene {
   private startRenderLoop(): void {
     const tick = (now: number) => {
       this.rafId = requestAnimationFrame(tick);
-      // On mobile during heavy GNM HQ WebGPU tracking, cap avatar draws to 30 Hz so Three.js
-      // does not compete with GLR. In Turbo 60 FPS mode, render at full display refresh rate.
-      const minFrameGapMs = this.targetRenderFps >= 60 ? 0 : 31;
-      if (
-        this.isMobile &&
-        this.trackingActive &&
-        !this.isOrbiting &&
-        minFrameGapMs > 0 &&
-        now - this.lastRenderMs < minFrameGapMs
-      ) {
+      // Pace 3D renders to targetRenderFps during active tracking (60 Hz on desktop & mobile Turbo,
+      // 30 Hz on mobile GNM HQ) so 120-240 Hz displays don't waste GPU cycles between camera frames.
+      const minFrameGapMs = this.targetRenderFps >= 60 ? 15.5 : 31;
+      if (this.trackingActive && !this.isOrbiting && now - this.lastRenderMs < minFrameGapMs) {
         return;
       }
       const prevMs = this.lastRenderMs || now - 33.33;
