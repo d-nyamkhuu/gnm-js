@@ -191,6 +191,21 @@ if (frame.valid) {
   npm run build:lib
   ```
 
+### Publishing a New Release to npm
+
+The [`.github/workflows/publish-npm.yml`](.github/workflows/publish-npm.yml) workflow automatically typechecks, builds `dist-lib/`, verifies that `gnm-js/core` has zero `three` imports, syncs `package.json` to the git tag version, and publishes to npm with provenance (`--provenance --access public`) whenever a `v*` tag is pushed (prerelease tags like `v0.3.0-beta.1` publish under the `next` dist-tag):
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+Authentication supports either:
+1. **npm Trusted Publishing (OIDC)** configured on npmjs.com for this repository (no secret needed), or
+2. Adding an `NPM_TOKEN` automation token under **GitHub Repository Settings → Secrets and variables → Actions**.
+
+You can also run a dry-run (`npm pack --dry-run`) anytime via **Actions → Publish GNM-JS to npm → Run workflow**.
+
 ---
 
 ## Quick Start
@@ -218,22 +233,25 @@ On first load, assets are cached locally via the browser Cache API, and `public/
 
 ---
 
-## Regenerating Derived Assets
+## Regenerating Derived Assets (Python + `uv`)
+
+Python tooling dependencies are managed with [`uv`](https://docs.astral.sh/uv/) (`pyproject.toml` + `uv.lock`). Run `uv sync` once (or let `uv run` auto-provision `.venv`):
 
 1. **Regenerate the 4 stylized 68-OpenXR `.glb` characters (`public/avatars/avatar1.glb`–`avatar4.glb`):**
    ```bash
-   python3 scripts/generate_stylized_avatars.py
+   uv run scripts/generate_stylized_avatars.py
    ```
 2. **Regenerate the Pure WGSL FP16 graph & weights (`public/models/glr_wgsl_plan.json`, `glr_wgsl_fp16.bin`):**
    ```bash
-   python3 scripts/export_wgsl_model.py \
-     --onnx public/models/glr_head_small_fp16.onnx \
-     --out-plan public/models/glr_wgsl_plan.json \
-     --out-weights public/models/glr_wgsl_fp16.bin
+   uv run scripts/export_wgsl_model.py \
+     --onnx-fp32 /tmp/glr_head_small_fp32.onnx \
+     --onnx-fp16 public/models/glr_head_small_fp16.onnx \
+     --tflite /path/to/glr_head_small/model.tflite \
+     --out-dir public/models
    ```
 3. **Slice `gnm_head.npz` (54 MB) → 876 KB GNM-729 landmark basis (`public/data/gnm_v4_landmarks.bin`):**
    ```bash
-   python3 scripts/extract_gnm_729.py \
+   uv run scripts/extract_gnm_729.py \
      --gnm-npz /path/to/gnm_head.npz \
      --glr-metadata /path/to/glr_head_small/metadata.json \
      --mapper-metadata /path/to/gnm_head_pca_to_openxr/metadata.json \
@@ -241,7 +259,8 @@ On first load, assets are cached locally via the browser Cache API, and `public/
    ```
 4. **Convert Google's `glr_head_small/model.tflite` → optimized FP16 ONNX fallback (`public/models/glr_head_small_fp16.onnx`):**
    ```bash
-   python3 scripts/convert_glr_to_onnx.py \
+   # Add `--extra verify` when passing `--verify-images` to compare against LiteRT/TFLite
+   uv run --extra verify scripts/convert_glr_to_onnx.py \
      --tflite /path/to/glr_head_small/model.tflite \
      --out-fp32 /tmp/glr_head_small_fp32.onnx \
      --out-fp16 public/models/glr_head_small_fp16.onnx \

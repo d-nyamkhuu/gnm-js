@@ -17,23 +17,45 @@
     }
   },
   "files": [
-    "dist-lib",
-    "public/data",
-    "public/models",
-    "public/mediapipe",
-    "public/wasm"
+    "dist-lib"
   ],
+  "license": "MIT",
+  "author": "Nyamkhuu Demberelsuren",
+  "homepage": "https://d-nyamkhuu.github.io/gnm-js/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/d-nyamkhuu/gnm-js.git"
+  },
+  "bugs": {
+    "url": "https://github.com/d-nyamkhuu/gnm-js/issues"
+  },
+  "keywords": [
+    "gnm",
+    "openxr",
+    "face-tracking",
+    "avatar",
+    "3d-avatar",
+    "threejs",
+    "webgpu",
+    "wgsl",
+    "mediapipe",
+    "blendshapes",
+    "arkit"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",
     "build:lib": "vite build --config vite.lib.config.ts && tsc -p tsconfig.lib.json",
+    "prepack": "npm run build:lib",
     "preview": "vite preview --host",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.5.0",
-    "onnxruntime-web": "^1.31.1",
-    "three": "^0.176.0"
+    "onnxruntime-web": "^1.31.1"
   },
   "peerDependencies": {
     "three": ">=0.160.0"
@@ -45,6 +67,7 @@
   },
   "devDependencies": {
     "@types/three": "^0.176.0",
+    "three": "^0.176.0",
     "typescript": "^5.8.0",
     "vite": "^6.3.0"
   }
