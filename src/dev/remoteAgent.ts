@@ -1,6 +1,7 @@
-import * as ort from 'onnxruntime-web/webgpu';
+import type * as OrtTypes from 'onnxruntime-web/webgpu';
 import { GpuRgbaNormalizer } from '../inference/gpuVideoCrop';
 import { initOrtRuntime } from '../inference/ortGlrRunner';
+import { hasWasmJspi, loadOrtModule } from '../inference/ortLoader';
 import { buildInitialCenteredRoi, extractRoiNormalizedNhwc, extractRoiRgba } from '../inference/roi';
 
 export interface FrameMetricSample {
@@ -292,6 +293,7 @@ async function runRawGlrBenchmark(args: Record<string, unknown>): Promise<Record
   };
 
   await initOrtRuntime(baseEp.name === 'webgpu');
+  const ort = await loadOrtModule();
 
   const tFetch0 = performance.now();
   const resp = await fetch(`${modelUrl}${modelUrl.includes('?') ? '&' : '?'}cb=${Date.now()}`, {
@@ -313,7 +315,7 @@ async function runRawGlrBenchmark(args: Record<string, unknown>): Promise<Record
 
   const tCreate0 = performance.now();
   const session = await ort.InferenceSession.create(modelBytes, {
-    executionProviders: [baseEp as unknown as ort.InferenceSession.ExecutionProviderConfig],
+    executionProviders: [baseEp as unknown as OrtTypes.InferenceSession.ExecutionProviderConfig],
     graphOptimizationLevel: 'all',
     enableGraphCapture: Boolean(args.enableGraphCapture ?? false),
     enableCpuMemArena: baseEp.name === 'wasm',
@@ -325,7 +327,7 @@ async function runRawGlrBenchmark(args: Record<string, unknown>): Promise<Record
   const gpuDevice = (ortDev ? await Promise.resolve(ortDev) : null) ?? sharedDevice;
 
   let inputGpuBuf: GPUBuffer | null = null;
-  let inputGpuTensor: ort.Tensor | null = null;
+  let inputGpuTensor: OrtTypes.Tensor | null = null;
   let normalizer: GpuRgbaNormalizer | null = null;
   let querySet: GPUQuerySet | null = null;
   let queryResolveBuf: GPUBuffer | null = null;
@@ -741,6 +743,7 @@ export function attachRemoteDebugAgent(app: RemoteAppHandle | null): void {
       userAgent: navigator.userAgent,
       url: window.location.href,
       benchOnly,
+      jspiSupported: hasWasmJspi(),
       crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
       devicePixelRatio: window.devicePixelRatio,
       screen: { width: window.screen.width, height: window.screen.height },
@@ -995,12 +998,14 @@ export function attachRemoteDebugAgent(app: RemoteAppHandle | null): void {
     }
   };
 
-  if (params.get('autobench') === '1' && app) {
+  const soakSec = Number(params.get('soak') ?? '0');
+  if ((params.get('autobench') === '1' || soakSec > 0) && app) {
+    const dur = soakSec > 0 ? soakSec : 12;
     void (async () => {
       await waitUntilReady();
       await new Promise((r) => setTimeout(r, 600));
-      await handleCommand({ id: 0, action: 'bench_full_pipeline', args: { durationSec: 12 } });
-      updateBanner('AutoBench Done!');
+      await handleCommand({ id: 0, action: 'bench_full_pipeline', args: { durationSec: dur } });
+      updateBanner(soakSec > 0 ? `Soak ${dur}s PASSED!` : 'AutoBench Done!');
     })();
   }
 

@@ -1,10 +1,12 @@
-import * as ort from 'onnxruntime-web/webgpu';
+import type * as OrtTypes from 'onnxruntime-web/webgpu';
 import { GpuRgbaNormalizer } from './gpuVideoCrop';
+import { getLoadedOrtVariant, loadOrtModule, type OrtModule } from './ortLoader';
 
 export type ActiveAccelerator = 'webgpu' | 'wasm';
 
 export interface OrtGlrCapabilities {
   crossOriginIsolated: boolean;
+  jspi: boolean;
   threadCount: number;
   webgpu: boolean;
   shaderF16: boolean;
@@ -49,13 +51,13 @@ async function probeDevice(): Promise<{ webgpu: boolean; shaderF16: boolean; isM
 
 /**
  * Configures ONNX Runtime Web (`./wasm/ort/`) with mobile-safe memory settings:
- * - When WebGPU is active, keeps `numThreads = 1` so Emscripten does NOT spawn
- *   extra ~29 MB WASM pthread workers (~250-350 MB RAM saved on iOS Safari).
- * - When running on CPU WASM, enables SIMD128 + pthreads (`2T` on mobile, up to
- *   `4T` on desktop) whenever `crossOriginIsolated` is active.
+ * - Prefers `onnxruntime-web/jspi` (`17.9 MB`, zero Asyncify) on Safari 27+ /
+ *   Chrome 137+ to avoid WebKit OMG JIT memory runaway on 1.5 MB Asyncify functions.
+ * - Keeps `numThreads = 1` on WebGPU so Emscripten does not spawn unused pthread
+ *   WASM workers (~250-350 MB RAM saved on iOS Safari).
  */
 export async function initOrtRuntime(preferWebGpu = true): Promise<OrtGlrCapabilities> {
-  const probe = await probeDevice();
+  const [ort, probe] = await Promise.all([loadOrtModule(), probeDevice()]);
   const coi = Boolean(globalThis.crossOriginIsolated);
   const hw = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 1;
 
@@ -77,6 +79,7 @@ export async function initOrtRuntime(preferWebGpu = true): Promise<OrtGlrCapabil
 
   return {
     crossOriginIsolated: coi,
+    jspi: getLoadedOrtVariant() === 'jspi',
     threadCount: ort.env.wasm.numThreads ?? targetThreads,
     webgpu: probe.webgpu,
     shaderF16: probe.shaderF16,
@@ -114,7 +117,8 @@ function decodeGlrRawOutputs(
 }
 
 export class OrtGlrSession {
-  private readonly session: ort.InferenceSession;
+  private readonly ort: OrtModule;
+  private readonly session: OrtTypes.InferenceSession;
   readonly provider: ActiveAccelerator;
   readonly graphCaptureEnabled: boolean;
   private readonly gpuDevice: GPUDevice | null;
@@ -125,20 +129,23 @@ export class OrtGlrSession {
   private readonly outVarsGpuBuf: GPUBuffer | null;
   private readonly readCoordsBuf: GPUBuffer | null;
   private readonly readVarsBuf: GPUBuffer | null;
-  private readonly inputGpuTensor: ort.Tensor | null;
-  private readonly outCoordsGpuTensor: ort.Tensor | null;
-  private readonly outVarsGpuTensor: ort.Tensor | null;
+  private readonly inputGpuTensor: OrtTypes.Tensor | null;
+  private readonly outCoordsGpuTensor: OrtTypes.Tensor | null;
+  private readonly outVarsGpuTensor: OrtTypes.Tensor | null;
 
   private readonly outCoords = new Float32Array(GLR_LANDMARKS * 2);
   private readonly outVars = new Float32Array(GLR_LANDMARKS);
   private usedGpuNorm = false;
+  private inFlight: Promise<unknown> = Promise.resolve();
 
   private constructor(
-    session: ort.InferenceSession,
+    ort: OrtModule,
+    session: OrtTypes.InferenceSession,
     provider: ActiveAccelerator,
     graphCaptureEnabled: boolean,
     gpuDevice: GPUDevice | null
   ) {
+    this.ort = ort;
     this.session = session;
     this.provider = provider;
     this.graphCaptureEnabled = graphCaptureEnabled;
@@ -218,11 +225,12 @@ export class OrtGlrSession {
     enableGraphCapture = false
   ): Promise<OrtGlrSession> {
     await initOrtRuntime(provider === 'webgpu');
+    const ort = await loadOrtModule();
 
     // `preferredLayout: 'NHWC'` unlocks ORT WebGPU's `NhwcFusedConv` + `conv2d_mm`
     // tiled vec4 FP16 shaders for the 49-conv MobileNet stem (61% of total FLOPs!),
     // while `'simple'` buffer caching prevents iOS Safari Jetsam memory growth.
-    const ep: ort.InferenceSession.ExecutionProviderConfig =
+    const ep: OrtTypes.InferenceSession.ExecutionProviderConfig =
       provider === 'webgpu'
         ? ({
             name: 'webgpu',
@@ -232,10 +240,10 @@ export class OrtGlrSession {
             storageBufferCacheMode: 'simple',
             uniformBufferCacheMode: 'simple',
             defaultBufferCacheMode: 'simple',
-          } as ort.InferenceSession.ExecutionProviderConfig)
+          } as OrtTypes.InferenceSession.ExecutionProviderConfig)
         : 'wasm';
 
-    const options: ort.InferenceSession.SessionOptions = {
+    const options: OrtTypes.InferenceSession.SessionOptions = {
       executionProviders: [ep],
       graphOptimizationLevel: 'all',
       enableGraphCapture: provider === 'webgpu' && enableGraphCapture,
@@ -258,7 +266,7 @@ export class OrtGlrSession {
       throw new Error('GPUDevice unavailable for graph capture');
     }
 
-    return new OrtGlrSession(session, provider, provider === 'webgpu' && enableGraphCapture, gpuDevice);
+    return new OrtGlrSession(ort, session, provider, provider === 'webgpu' && enableGraphCapture, gpuDevice);
   }
 
   /**
@@ -271,20 +279,28 @@ export class OrtGlrSession {
     const ok = this.rgbaNormalizer.uploadAndNormalize(rgba, this.inputGpuBuf);
     if (!ok) return null;
     this.usedGpuNorm = true;
-    return this.executeOnGpuInput();
+    const task = this.executeOnGpuInput();
+    this.inFlight = task.catch(() => {});
+    return task;
   }
 
   /**
    * Runs inference from a CPU ImageNet-normalized NHWC Float32Array `[1, 448, 448, 3]`.
    */
   async runNhwc(nhwc: Float32Array): Promise<{ coords: Float32Array; vars: Float32Array }> {
+    const task = this.runNhwcImpl(nhwc);
+    this.inFlight = task.catch(() => {});
+    return task;
+  }
+
+  private async runNhwcImpl(nhwc: Float32Array): Promise<{ coords: Float32Array; vars: Float32Array }> {
     if (this.provider === 'webgpu' && this.gpuDevice && this.inputGpuBuf && this.inputGpuTensor) {
       this.gpuDevice.queue.writeBuffer(this.inputGpuBuf, 0, nhwc.buffer, nhwc.byteOffset, nhwc.byteLength);
       return this.executeOnGpuInput();
     }
 
-    const inputTensor = new ort.Tensor('float32', nhwc, [1, GLR_SIZE, GLR_SIZE, 3]);
-    let results: ort.InferenceSession.OnnxValueMapType | null = null;
+    const inputTensor = new this.ort.Tensor('float32', nhwc, [1, GLR_SIZE, GLR_SIZE, 3]);
+    let results: OrtTypes.InferenceSession.OnnxValueMapType | null = null;
     try {
       results = await this.session.run({ image_nhwc: inputTensor });
       const coordTensor = results.raw_coords;
@@ -346,7 +362,7 @@ export class OrtGlrSession {
       return { coords: this.outCoords, vars: this.outVars };
     }
 
-    let results: ort.InferenceSession.OnnxValueMapType | null = null;
+    let results: OrtTypes.InferenceSession.OnnxValueMapType | null = null;
     try {
       results = await this.session.run({ image_nhwc: this.inputGpuTensor! });
       const coordTensor = results.raw_coords;
@@ -368,6 +384,7 @@ export class OrtGlrSession {
   }
 
   async dispose(): Promise<void> {
+    await this.inFlight;
     this.rgbaNormalizer?.dispose();
     this.inputGpuBuf?.destroy();
     this.outCoordsGpuBuf?.destroy();

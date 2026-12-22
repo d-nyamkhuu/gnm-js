@@ -11,10 +11,12 @@ function copyRuntimeWasmPlugin(): Plugin {
   const ortSrc = path.resolve(__dirname, 'node_modules/onnxruntime-web/dist');
   const ortDest = path.resolve(__dirname, 'public/wasm/ort');
   const ortFiles = [
-    'ort-wasm-simd-threaded.jsep.mjs',
-    'ort-wasm-simd-threaded.jsep.wasm',
+    'ort-wasm-simd-threaded.jspi.mjs',
+    'ort-wasm-simd-threaded.jspi.wasm',
     'ort-wasm-simd-threaded.asyncify.mjs',
     'ort-wasm-simd-threaded.asyncify.wasm',
+    'ort-wasm-simd-threaded.jsep.mjs',
+    'ort-wasm-simd-threaded.jsep.wasm',
     'ort-wasm-simd-threaded.mjs',
     'ort-wasm-simd-threaded.wasm',
   ];
@@ -49,7 +51,7 @@ export default defineConfig({
   base: './',
   plugins: [copyRuntimeWasmPlugin(), remoteDevPlugin()],
   optimizeDeps: {
-    exclude: ['onnxruntime-web'],
+    exclude: ['onnxruntime-web', 'onnxruntime-web/jspi', 'onnxruntime-web/webgpu'],
   },
   server: {
     host: true,

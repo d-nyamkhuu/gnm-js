@@ -111,7 +111,7 @@ export class GlrPredictor {
   ): Promise<GlrPredictor> {
     const caps = await initOrtRuntime(preferWebGpu);
     const wasmTag = `WASM ${caps.threadCount}T`;
-    const envTag = `coi=${caps.crossOriginIsolated ? 1 : 0} thr=${caps.threadCount} gpu=${caps.webgpu ? 1 : 0} f16=${caps.shaderF16 ? 1 : 0}`;
+    const envTag = `coi=${caps.crossOriginIsolated ? 1 : 0} jspi=${caps.jspi ? 1 : 0} thr=${caps.threadCount} gpu=${caps.webgpu ? 1 : 0} f16=${caps.shaderF16 ? 1 : 0}`;
     const notes: string[] = [];
 
     const attempts: Array<{
