@@ -22,7 +22,11 @@ export interface RemoteAppHandle {
   startCamera(): Promise<void>;
   stopCurrentInput(): void;
   disposeGlr(): Promise<void>;
-  runFullPipelineBench(durationSec?: number, warmupFrames?: number): Promise<{
+  runFullPipelineBench(
+    durationSec?: number,
+    warmupFrames?: number,
+    targetFps?: number
+  ): Promise<{
     frames: number;
     elapsedSec: number;
     effectiveFps: number;
@@ -34,6 +38,7 @@ export interface RemoteAppHandle {
     calibrateIdentity?: boolean;
     forceWasm?: boolean;
   }): Promise<void>;
+  setTrackerMode(mode: 'gnm' | 'turbo'): Promise<void>;
   setFrameMetricsListener(cb: ((sample: FrameMetricSample) => void) | null): void;
 }
 
@@ -810,6 +815,10 @@ export function attachRemoteDebugAgent(app: RemoteAppHandle | null): void {
         const nextUrl = new URL(window.location.href);
         if (args.benchOnly === true) nextUrl.searchParams.set('benchonly', '1');
         else if (args.benchOnly === false) nextUrl.searchParams.delete('benchonly');
+        if (args.noSoak === true) {
+          nextUrl.searchParams.delete('soak');
+          nextUrl.searchParams.delete('autobench');
+        }
         nextUrl.searchParams.set('r', String(Date.now()));
         await postEvent('cmd_result', {
           cmdId: cmd.id,
@@ -908,23 +917,26 @@ export function attachRemoteDebugAgent(app: RemoteAppHandle | null): void {
         if (!app) throw new Error('App disabled in benchonly mode');
         await waitUntilReady();
         const durationSec = Number(args.durationSec ?? 15);
+        const warmupFrames = Number(args.warmupFrames ?? 5);
+        const targetFps = args.targetFps !== undefined ? Number(args.targetFps) : 30;
         const samples: FrameMetricSample[] = [];
         app.setFrameMetricsListener((s) => samples.push(s));
         let summary;
         try {
-          summary = await app.runFullPipelineBench(durationSec, 5);
+          summary = await app.runFullPipelineBench(durationSec, warmupFrames, targetFps);
         } finally {
           app.setFrameMetricsListener(null);
         }
-        const glrList = samples.slice(5).map((s) => s.glrMs);
-        const fitList = samples.slice(5).map((s) => s.fitMs);
-        const mapList = samples.slice(5).map((s) => s.mapMs);
-        const totalList = samples.slice(5).map((s) => s.totalMs);
-        const validSamples = samples.slice(5).filter((s) => s.valid);
+        const glrList = samples.slice(warmupFrames).map((s) => s.glrMs);
+        const fitList = samples.slice(warmupFrames).map((s) => s.fitMs);
+        const mapList = samples.slice(warmupFrames).map((s) => s.mapMs);
+        const totalList = samples.slice(warmupFrames).map((s) => s.totalMs);
+        const validSamples = samples.slice(warmupFrames).filter((s) => s.valid);
         const sigmaList = validSamples.map((s) => s.sigma);
         const third = Math.max(1, Math.floor(glrList.length / 3));
         data = {
           ...summary,
+          targetFps,
           validRatio:
             glrList.length > 0 ? Number((validSamples.length / glrList.length).toFixed(3)) : 0,
           glrMs: summarizeNumbers(glrList),
@@ -936,6 +948,95 @@ export function attachRemoteDebugAgent(app: RemoteAppHandle | null): void {
           lateGlrMeanMs: summarizeNumbers(glrList.slice(-third)).mean,
           snapshot: app.getDiagnosticsSnapshot(),
         };
+      } else if (cmd.action === 'profile_wgsl') {
+        if (!app) throw new Error('App disabled in benchonly mode');
+        await waitUntilReady();
+        app.stopCurrentInput();
+        const gpuDevice = sharedDevice;
+        if (!gpuDevice) throw new Error('No hooked WebGPU device found');
+        let querySet: GPUQuerySet | null = null;
+        let queryResolveBuf: GPUBuffer | null = null;
+        let queryReadBuf: GPUBuffer | null = null;
+        const samples: FrameMetricSample[] = [];
+        try {
+          // Warm up 2 frames first without timestamps
+          await app.runFullPipelineBench(0.01, 2, 0);
+          if (hasTimestampQuery) {
+            querySet = gpuDevice.createQuerySet({ type: 'timestamp', count: MAX_DISPATCHES * 2 });
+            queryResolveBuf = gpuDevice.createBuffer({
+              size: MAX_DISPATCHES * 2 * 8,
+              usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+            });
+            queryReadBuf = gpuDevice.createBuffer({
+              size: MAX_DISPATCHES * 2 * 8,
+              usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+            });
+          }
+          dispatchLog = [];
+          activeQuerySet = querySet;
+          recordingDispatches = true;
+          app.setFrameMetricsListener((s) => samples.push(s));
+          const tProf0 = performance.now();
+          try {
+            await app.runFullPipelineBench(0.005, 0, 0);
+          } finally {
+            app.setFrameMetricsListener(null);
+            recordingDispatches = false;
+            activeQuerySet = null;
+          }
+          const profiledWallMs = Number((performance.now() - tProf0).toFixed(2));
+          const timedDispatches: Array<{ idx: number; label: string; workgroups: string; ms: number }> = [];
+          if (hasTimestampQuery && querySet && queryResolveBuf && queryReadBuf && dispatchLog.length > 0) {
+            const count = Math.min(dispatchLog.length, MAX_DISPATCHES);
+            const enc = gpuDevice.createCommandEncoder();
+            enc.resolveQuerySet(querySet, 0, count * 2, queryResolveBuf, 0);
+            enc.copyBufferToBuffer(queryResolveBuf, 0, queryReadBuf, 0, count * 2 * 8);
+            gpuDevice.queue.submit([enc.finish()]);
+            await queryReadBuf.mapAsync(GPUMapMode.READ);
+            const rawNs = new BigUint64Array(queryReadBuf.getMappedRange().slice(0, count * 2 * 8));
+            queryReadBuf.unmap();
+            for (let i = 0; i < count; i++) {
+              const d = dispatchLog[i];
+              const tStart = rawNs[i * 2];
+              const tEnd = rawNs[i * 2 + 1];
+              const ms = tEnd >= tStart ? Number(tEnd - tStart) / 1e6 : 0;
+              timedDispatches.push({ idx: i, label: d.label, workgroups: d.workgroups, ms });
+            }
+          }
+          const totalGpuMs = timedDispatches.reduce((acc, d) => acc + d.ms, 0);
+          const byProgram = new Map<string, { count: number; ms: number }>();
+          for (const d of timedDispatches) {
+            const cur = byProgram.get(d.label) ?? { count: 0, ms: 0 };
+            cur.count++;
+            cur.ms += d.ms;
+            byProgram.set(d.label, cur);
+          }
+          data = {
+            hasTimestampQuery,
+            profiledWallMs,
+            frameSample: samples[0] ?? null,
+            totalDispatches: dispatchLog.length,
+            totalGpuMs: Number(totalGpuMs.toFixed(3)),
+            byProgram: [...byProgram.entries()]
+              .map(([program, v]) => ({
+                program,
+                count: v.count,
+                ms: Number(v.ms.toFixed(3)),
+                pct: totalGpuMs > 0 ? Number(((v.ms / totalGpuMs) * 100).toFixed(1)) : 0,
+              }))
+              .sort((a, b) => b.ms - a.ms),
+            topDispatches: [...timedDispatches]
+              .sort((a, b) => b.ms - a.ms)
+              .slice(0, 30)
+              .map((d) => ({ ...d, ms: Number(d.ms.toFixed(3)) })),
+          };
+        } finally {
+          recordingDispatches = false;
+          activeQuerySet = null;
+          queryResolveBuf?.destroy();
+          queryReadBuf?.destroy();
+          querySet?.destroy();
+        }
       } else if (cmd.action === 'bench_raw_glr') {
         if (app) {
           await waitUntilReady();
@@ -973,6 +1074,12 @@ export function attachRemoteDebugAgent(app: RemoteAppHandle | null): void {
         }
         data = { sweepResults };
         logUi('Sweep complete! You can switch back to chat now.');
+      } else if (cmd.action === 'set_mode') {
+        if (!app) throw new Error('App disabled in benchonly mode');
+        await waitUntilReady();
+        const mode = args.mode === 'turbo' ? 'turbo' : 'gnm';
+        await app.setTrackerMode(mode);
+        data = { mode, snapshot: app.getDiagnosticsSnapshot() };
       } else {
         throw new Error(`Unknown remote action: ${cmd.action}`);
       }
@@ -999,13 +1106,45 @@ export function attachRemoteDebugAgent(app: RemoteAppHandle | null): void {
   };
 
   const soakSec = Number(params.get('soak') ?? '0');
-  if ((params.get('autobench') === '1' || soakSec > 0) && app) {
-    const dur = soakSec > 0 ? soakSec : 12;
+  const autoProfile = params.get('autoprofile') === '1';
+  const autoBoth = params.get('both') === '1';
+  if ((autoProfile || autoBoth || params.get('autobench') === '1' || soakSec > 0) && app) {
+    const dur = soakSec > 0 ? soakSec : params.get('autobench') === '1' ? 12 : 0;
+    const targetFps = params.get('fps') ? Number(params.get('fps')) : 30;
     void (async () => {
       await waitUntilReady();
-      await new Promise((r) => setTimeout(r, 600));
-      await handleCommand({ id: 0, action: 'bench_full_pipeline', args: { durationSec: dur } });
-      updateBanner(soakSec > 0 ? `Soak ${dur}s PASSED!` : 'AutoBench Done!');
+      await new Promise((r) => setTimeout(r, 400));
+      if (autoProfile) {
+        await handleCommand({ id: 0, action: 'profile_wgsl', args: {} });
+        updateBanner(dur > 0 || autoBoth ? `Profile OK · Starting soak…` : 'WGSL Profile Done!');
+      }
+      if (autoBoth) {
+        await new Promise((r) => setTimeout(r, 300));
+        await handleCommand({
+          id: 0,
+          action: 'bench_full_pipeline',
+          args: { durationSec: dur > 0 ? dur : 30, targetFps: 30 },
+        });
+        updateBanner('GNM HQ Done · Switching to Turbo 60…');
+        await new Promise((r) => setTimeout(r, 400));
+        await handleCommand({ id: 0, action: 'set_mode', args: { mode: 'turbo' } });
+        updateBanner('Running Turbo 60 FPS soak…');
+        await new Promise((r) => setTimeout(r, 400));
+        await handleCommand({
+          id: 0,
+          action: 'bench_full_pipeline',
+          args: { durationSec: 60, targetFps: 60 },
+        });
+        updateBanner('BOTH MODES PASSED!');
+      } else if (dur > 0) {
+        await new Promise((r) => setTimeout(r, 300));
+        await handleCommand({
+          id: 0,
+          action: 'bench_full_pipeline',
+          args: { durationSec: dur, targetFps },
+        });
+        updateBanner(`Soak ${dur}s PASSED!`);
+      }
     })();
   }
 

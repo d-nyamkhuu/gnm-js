@@ -74,21 +74,39 @@ export interface AvatarPoseInput {
   mirror: boolean;
 }
 
+interface AvatarRenderer {
+  readonly domElement: HTMLCanvasElement;
+  toneMapping: THREE.ToneMapping;
+  toneMappingExposure: number;
+  outputColorSpace: string;
+  setPixelRatio(value: number): void;
+  setSize(width: number, height: number, updateStyle?: boolean): void;
+  render(scene: THREE.Scene, camera: THREE.Camera): void;
+  dispose(): void;
+}
+
 /**
  * Three.js Studio Viewport and real-time OpenXR rigged `.glb` avatar controller.
+ * Uses native `WebGPURenderer` when WebGPU is available (eliminating WebGL/ANGLE completely
+ * on iOS Safari and sharing a single Metal GPUDevice with Pure WGSL inference), with
+ * automatic `WebGLRenderer` fallback on non-WebGPU browsers.
  */
 export class OpenXRAvatarScene {
-  private readonly renderer: THREE.WebGLRenderer;
+  private readonly canvas: HTMLCanvasElement;
+  private renderer: AvatarRenderer | null = null;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
   private readonly loader = new GLTFLoader();
 
+  public rendererBackend: 'WebGPU' | 'WebGL2' = 'WebGL2';
+  private sharedGpuDevice: GPUDevice | null = null;
+
   private avatarRoot: THREE.Object3D | null = null;
   private boneSlots: (BoneSlot | null)[] = [null, null, null, null, null];
   private morphBindings: MorphBinding[] = [];
 
-  // Smooth quaternion interpolation state for jitter-free 60fps rendering
+  // Smooth quaternion interpolation state for jitter-free rendering
   private readonly targetHeadQuat = new THREE.Quaternion();
   private readonly currentHeadQuat = new THREE.Quaternion();
   private readonly targetLeftEyeQuat = new THREE.Quaternion();
@@ -104,22 +122,14 @@ export class OpenXRAvatarScene {
   private rafId = 0;
   private readonly isMobile: boolean;
   private trackingActive = false;
+  private targetRenderFps: 30 | 60 = 30;
   private isOrbiting = false;
   private lastRenderMs = 0;
+  private initialized = false;
 
   constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
     this.isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-    this.renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: !this.isMobile,
-      alpha: true,
-      powerPreference: 'high-performance',
-    });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.25 : 2));
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-
     this.scene = new THREE.Scene();
 
     this.camera = new THREE.PerspectiveCamera(28, 1, 0.05, 25);
@@ -142,13 +152,78 @@ export class OpenXRAvatarScene {
     });
 
     this.setupStudioLighting();
-    this.resize();
     window.addEventListener('resize', this.resize);
+  }
+
+  get gpuDevice(): GPUDevice | null {
+    return this.sharedGpuDevice;
+  }
+
+  /**
+   * Initializes the renderer (preferring native WebGPURenderer to avoid creating any
+   * WebGL/ANGLE context on iOS Safari) and returns the shared GPUDevice if WebGPU is active.
+   */
+  async init(): Promise<GPUDevice | null> {
+    if (this.initialized) return this.sharedGpuDevice;
+    this.initialized = true;
+
+    const params = new URLSearchParams(window.location.search);
+    const forceWebgl = params.get('renderer') === 'webgl';
+    const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
+
+    if (!forceWebgl && hasWebGpu) {
+      try {
+        const { WebGPURenderer } = await import('three/webgpu');
+        const gpuRenderer = new WebGPURenderer({
+          canvas: this.canvas,
+          antialias: !this.isMobile,
+          alpha: true,
+          powerPreference: 'high-performance',
+        });
+        await gpuRenderer.init();
+        const backend = gpuRenderer.backend as unknown as {
+          isWebGPUBackend?: boolean;
+          device?: GPUDevice;
+        };
+        if (backend?.isWebGPUBackend && backend.device) {
+          this.renderer = gpuRenderer as unknown as AvatarRenderer;
+          this.sharedGpuDevice = backend.device;
+          this.rendererBackend = 'WebGPU';
+        } else {
+          gpuRenderer.dispose();
+        }
+      } catch (err) {
+        console.warn('[Avatar] WebGPURenderer init failed, falling back to WebGL2:', err);
+      }
+    }
+
+    let activeRenderer = this.renderer;
+    if (!activeRenderer) {
+      activeRenderer = new THREE.WebGLRenderer({
+        canvas: this.canvas,
+        antialias: !this.isMobile,
+        alpha: true,
+        powerPreference: 'high-performance',
+      });
+      this.renderer = activeRenderer;
+      this.rendererBackend = 'WebGL2';
+    }
+
+    activeRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.isMobile ? 1.25 : 2));
+    activeRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+    activeRenderer.toneMappingExposure = 1.08;
+    activeRenderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.resize();
     this.startRenderLoop();
+    return this.sharedGpuDevice;
   }
 
   setTrackingActive(active: boolean): void {
     this.trackingActive = active;
+  }
+
+  setTargetRenderFps(fps: 30 | 60): void {
+    this.targetRenderFps = fps;
   }
 
   private setupStudioLighting(): void {
@@ -169,13 +244,13 @@ export class OpenXRAvatarScene {
   }
 
   readonly resize = (): void => {
-    const parent = this.renderer.domElement.parentElement;
+    const parent = this.canvas.parentElement;
     if (!parent) return;
     const w = parent.clientWidth || window.innerWidth;
     const h = parent.clientHeight || window.innerHeight;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h, false);
+    this.renderer?.setSize(w, h, false);
   };
 
   /** Loads an official or custom OpenXR `.glb`/`.gltf` avatar URL (or blob URL). */
@@ -383,9 +458,16 @@ export class OpenXRAvatarScene {
   private startRenderLoop(): void {
     const tick = (now: number) => {
       this.rafId = requestAnimationFrame(tick);
-      // On mobile during active WebGPU tracking, cap WebGL2 avatar draws to 30 Hz
-      // so Three.js does not starve or overheat the shared Apple GPU between GLR runs.
-      if (this.isMobile && this.trackingActive && !this.isOrbiting && now - this.lastRenderMs < 31) {
+      // On mobile during heavy GNM HQ WebGPU tracking, cap avatar draws to 30 Hz so Three.js
+      // does not compete with GLR. In Turbo 60 FPS mode, render at full display refresh rate.
+      const minFrameGapMs = this.targetRenderFps >= 60 ? 0 : 31;
+      if (
+        this.isMobile &&
+        this.trackingActive &&
+        !this.isOrbiting &&
+        minFrameGapMs > 0 &&
+        now - this.lastRenderMs < minFrameGapMs
+      ) {
         return;
       }
       const prevMs = this.lastRenderMs || now - 33.33;
@@ -404,7 +486,7 @@ export class OpenXRAvatarScene {
 
       this.applyCurrentPoseToRig();
       this.controls.update();
-      this.renderer.render(this.scene, this.camera);
+      this.renderer?.render(this.scene, this.camera);
     };
     this.rafId = requestAnimationFrame(tick);
   }
@@ -424,6 +506,6 @@ export class OpenXRAvatarScene {
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.resize);
     this.controls.dispose();
-    this.renderer.dispose();
+    this.renderer?.dispose();
   }
 }

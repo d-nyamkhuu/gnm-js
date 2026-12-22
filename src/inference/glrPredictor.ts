@@ -4,10 +4,21 @@ import {
   buildInitialCenteredRoi,
   buildRoiFromLandmarks,
   buildSquareRoiFromBox,
+  drawRoiToCanvas,
   extractRoiNormalizedNhwc,
   extractRoiRgba,
   mapRoiToImageCoords,
 } from './roi';
+import { WgslGlrSession, type WgslModelPlan } from './wgsl/wgslGlrRunner';
+
+export interface GlrCreateOptions {
+  preferWebGpu: boolean;
+  validationImage?: HTMLImageElement | null;
+  wgslPlan?: WgslModelPlan | null;
+  wgslWeights?: Uint8Array | null;
+  sharedGpuDevice?: GPUDevice | null;
+  loadOnnxBytes: () => Promise<Uint8Array>;
+}
 
 export interface GlrPrediction {
   /** 729 landmarks in full-image pixel coordinates, flat `[x0, y0, x1, y1, ...]`. */
@@ -39,12 +50,16 @@ const LOST_TRACK_SIGMA_THRESHOLD = 0.11;
 const BOOTSTRAP_REFINE_SIGMA_THRESHOLD = 0.28;
 
 /**
- * Browser-side runner for Google's GLR v4 (`glr_head_small` / ViT Edge XXS)
- * converted to fused NCHW mixed-precision FP16 ONNX and executed via ONNX Runtime Web
- * (WebGPU FP16 + Graph Capture + GPU RGBA Unpack -> WebGPU FP16 -> WASM SIMD).
+ * Browser-side runner for Google's GLR v4 (`glr_head_small` / ViT Edge XXS).
+ *
+ * Primary WebGPU path: Zero-dependency static-graph Pure WGSL FP16 engine
+ * (`WgslGlrSession` — 131 dispatches in 1 GPUCommandEncoder + 1 GPUComputePassEncoder,
+ * zero WASM/JSPI, zero per-frame allocations).
+ * Fallback path: ONNX Runtime Web (WebGPU -> WASM SIMD) for devices without `shader-f16`.
  */
 export class GlrPredictor {
-  private readonly ortSession: OrtGlrSession;
+  private readonly wgslSession: WgslGlrSession | null;
+  private readonly ortSession: OrtGlrSession | null;
   readonly accelerator: ActiveAccelerator;
   readonly fullyAccelerated: boolean;
   readonly backendLabel: string;
@@ -66,12 +81,14 @@ export class GlrPredictor {
   private consecutiveLowConf = 0;
 
   private constructor(
-    ortSession: OrtGlrSession,
+    wgslSession: WgslGlrSession | null,
+    ortSession: OrtGlrSession | null,
     accelerator: ActiveAccelerator,
     backendLabel: string,
     shortBadgeLabel: string,
     fallbackReason: string | null
   ) {
+    this.wgslSession = wgslSession;
     this.ortSession = ortSession;
     this.accelerator = accelerator;
     this.fullyAccelerated = accelerator === 'webgpu';
@@ -84,7 +101,7 @@ export class GlrPredictor {
     this.scratchCanvas.height = GLR_INPUT_SIZE;
     const ctx = this.scratchCanvas.getContext('2d', {
       alpha: false,
-      willReadFrequently: true,
+      willReadFrequently: !wgslSession,
     });
     if (!ctx) throw new Error('Failed to create 2D canvas context for GLR ROI crop');
     ctx.imageSmoothingQuality = 'low';
@@ -101,18 +118,44 @@ export class GlrPredictor {
   }
 
   get zeroCopyVideoActive(): boolean {
-    return this.ortSession.gpuNormActive;
+    return Boolean(this.wgslSession) || Boolean(this.ortSession?.gpuNormActive);
   }
 
-  static async create(
-    onnxBytes: Uint8Array,
-    preferWebGpu = true,
-    validationImage?: HTMLImageElement | null
-  ): Promise<GlrPredictor> {
-    const caps = await initOrtRuntime(preferWebGpu);
+  private get modelInputSize(): number {
+    return this.wgslSession?.inputSize ?? this.ortSession?.inputSize ?? GLR_INPUT_SIZE;
+  }
+
+  static async create(opts: GlrCreateOptions): Promise<GlrPredictor> {
+    const { preferWebGpu, validationImage, wgslPlan, wgslWeights, sharedGpuDevice, loadOnnxBytes } = opts;
+    const notes: string[] = [];
+
+    // 1. Primary path: Zero-WASM Static-Graph Pure WGSL WebGPU FP16 Engine (1 compute pass, 0 allocations)
+    if (preferWebGpu && wgslPlan && wgslWeights) {
+      let wgsl: WgslGlrSession | null = null;
+      try {
+        wgsl = await WgslGlrSession.create(wgslPlan, wgslWeights, sharedGpuDevice);
+        const candidate = new GlrPredictor(
+          wgsl,
+          null,
+          'webgpu',
+          `Pure WGSL FP16 (${wgsl.dispatchCount} ops)`,
+          'WGSL FP16',
+          'Zero-WASM 1-Pass GPU OK'
+        );
+        await candidate.runWarmupSelfTest(validationImage);
+        return candidate;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn('[GLR] Pure WGSL WebGPU failed, falling back to ORT:', err);
+        notes.push(`WGSL: ${msg}`);
+        await wgsl?.dispose();
+      }
+    }
+
+    // 2. Fallback path: ONNX Runtime Web (WebGPU -> WASM SIMD)
+    const [onnxBytes, caps] = await Promise.all([loadOnnxBytes(), initOrtRuntime(preferWebGpu)]);
     const wasmTag = `WASM ${caps.threadCount}T`;
     const envTag = `coi=${caps.crossOriginIsolated ? 1 : 0} jspi=${caps.jspi ? 1 : 0} thr=${caps.threadCount} gpu=${caps.webgpu ? 1 : 0} f16=${caps.shaderF16 ? 1 : 0}`;
-    const notes: string[] = [];
 
     const attempts: Array<{
       provider: ActiveAccelerator;
@@ -160,6 +203,7 @@ export class GlrPredictor {
               : `[${envTag}] Native GPU OK`;
 
       const candidate = new GlrPredictor(
+        null,
         session,
         attempt.provider,
         attempt.label,
@@ -182,34 +226,66 @@ export class GlrPredictor {
   }
 
   private async runWarmupSelfTest(validationImage?: HTMLImageElement | null): Promise<void> {
-    const modelSize = this.ortSession.inputSize;
-    if (validationImage && validationImage.naturalWidth > 0 && validationImage.naturalHeight > 0) {
-      const roi = buildInitialCenteredRoi(
-        validationImage.naturalWidth,
-        validationImage.naturalHeight,
-        GLR_INPUT_SIZE
-      );
-      extractRoiNormalizedNhwc(
-        validationImage,
-        validationImage.naturalWidth,
-        validationImage.naturalHeight,
-        roi,
-        this.scratchCanvas,
-        this.scratchCtx,
-        this.inputNchw,
-        modelSize
-      );
-    } else {
-      this.inputNchw.fill(0);
-    }
-
-    const passes = this.ortSession.graphCaptureEnabled ? 2 : 1;
+    const modelSize = this.modelInputSize;
     let coords!: Float32Array;
     let vars!: Float32Array;
-    for (let p = 0; p < passes; p++) {
-      const res = await this.ortSession.runNhwc(this.inputNchw);
+
+    if (this.wgslSession) {
+      if (validationImage && validationImage.naturalWidth > 0 && validationImage.naturalHeight > 0) {
+        const roi = buildInitialCenteredRoi(
+          validationImage.naturalWidth,
+          validationImage.naturalHeight,
+          GLR_INPUT_SIZE
+        );
+        drawRoiToCanvas(
+          validationImage,
+          validationImage.naturalWidth,
+          validationImage.naturalHeight,
+          roi,
+          this.scratchCanvas,
+          this.scratchCtx,
+          modelSize
+        );
+      } else {
+        if (this.scratchCanvas.width !== modelSize || this.scratchCanvas.height !== modelSize) {
+          this.scratchCanvas.width = modelSize;
+          this.scratchCanvas.height = modelSize;
+        }
+        this.scratchCtx.fillStyle = '#000';
+        this.scratchCtx.fillRect(0, 0, modelSize, modelSize);
+      }
+      const res = await this.wgslSession.runCanvasGpu(this.scratchCanvas);
       coords = res.coords;
       vars = res.vars;
+    } else if (this.ortSession) {
+      if (validationImage && validationImage.naturalWidth > 0 && validationImage.naturalHeight > 0) {
+        const roi = buildInitialCenteredRoi(
+          validationImage.naturalWidth,
+          validationImage.naturalHeight,
+          GLR_INPUT_SIZE
+        );
+        extractRoiNormalizedNhwc(
+          validationImage,
+          validationImage.naturalWidth,
+          validationImage.naturalHeight,
+          roi,
+          this.scratchCanvas,
+          this.scratchCtx,
+          this.inputNchw,
+          modelSize
+        );
+      } else {
+        this.inputNchw.fill(0);
+      }
+
+      const passes = this.ortSession.graphCaptureEnabled ? 2 : 1;
+      for (let p = 0; p < passes; p++) {
+        const res = await this.ortSession.runNhwc(this.inputNchw);
+        coords = res.coords;
+        vars = res.vars;
+      }
+    } else {
+      throw new Error('No GLR session initialized');
     }
 
     if (coords.length < GLR_NUM_LANDMARKS * 2 || vars.length < GLR_NUM_LANDMARKS) {
@@ -388,12 +464,12 @@ export class GlrPredictor {
     srcHeight: number,
     roi: CropRoi
   ): Promise<GlrPrediction> {
-    const modelSize = this.ortSession.inputSize;
+    const modelSize = this.modelInputSize;
     let rawResult: { coords: Float32Array; vars: Float32Array } | null = null;
 
-    // Fast zero-leak path on WebGPU: Canvas upright crop -> RGBA upload -> GPU normalize shader
-    if (this.accelerator === 'webgpu') {
-      const rgba = extractRoiRgba(
+    // Zero-WASM Pure WGSL path: zero-readback GPU texture copy -> 1 compute pass (130 ops) -> 8.7 KB readback
+    if (this.wgslSession) {
+      drawRoiToCanvas(
         source,
         srcWidth,
         srcHeight,
@@ -402,21 +478,36 @@ export class GlrPredictor {
         this.scratchCtx,
         modelSize
       );
-      rawResult = await this.ortSession.runRgbaGpu(rgba);
-    }
+      rawResult = await this.wgslSession.runCanvasGpu(this.scratchCanvas);
+    } else if (this.ortSession) {
+      if (this.accelerator === 'webgpu') {
+        const rgba = extractRoiRgba(
+          source,
+          srcWidth,
+          srcHeight,
+          roi,
+          this.scratchCanvas,
+          this.scratchCtx,
+          modelSize
+        );
+        rawResult = await this.ortSession.runRgbaGpu(rgba);
+      }
 
-    if (!rawResult) {
-      extractRoiNormalizedNhwc(
-        source,
-        srcWidth,
-        srcHeight,
-        roi,
-        this.scratchCanvas,
-        this.scratchCtx,
-        this.inputNchw,
-        modelSize
-      );
-      rawResult = await this.ortSession.runNhwc(this.inputNchw);
+      if (!rawResult) {
+        extractRoiNormalizedNhwc(
+          source,
+          srcWidth,
+          srcHeight,
+          roi,
+          this.scratchCanvas,
+          this.scratchCtx,
+          this.inputNchw,
+          modelSize
+        );
+        rawResult = await this.ortSession.runNhwc(this.inputNchw);
+      }
+    } else {
+      throw new Error('GLR session disposed');
     }
 
     const { coords: rawCoords, vars: rawVars } = rawResult;
@@ -471,6 +562,7 @@ export class GlrPredictor {
   }
 
   async dispose(): Promise<void> {
-    await this.ortSession.dispose();
+    await this.wgslSession?.dispose();
+    await this.ortSession?.dispose();
   }
 }

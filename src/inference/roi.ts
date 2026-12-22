@@ -225,10 +225,10 @@ export function extractRoiNormalizedNhwc(
 }
 
 /**
- * Draws the cropped upright ROI into `scratchCanvas` and returns the raw
- * RGBA `Uint8ClampedArray` for direct GPU unpacking (zero JS pixel loop).
+ * Draws the cropped upright ROI into `scratchCanvas` without triggering a CPU `getImageData`
+ * readback — used by Pure WGSL `copyExternalImageToTexture` for zero-readback GPU upload.
  */
-export function extractRoiRgba(
+export function drawRoiToCanvas(
   source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
   srcWidth: number,
   srcHeight: number,
@@ -236,7 +236,7 @@ export function extractRoiRgba(
   scratchCanvas: HTMLCanvasElement,
   scratchCtx: CanvasRenderingContext2D,
   targetSize?: number
-): Uint8ClampedArray {
+): number {
   const size = targetSize ?? roi.destSize;
   const drawScale = size / roi.source.width;
   if (scratchCanvas.width !== size || scratchCanvas.height !== size) {
@@ -269,5 +269,30 @@ export function extractRoiRgba(
     scratchCtx.drawImage(source, sx0, sy0, sw, sh, dx, dy, dw, dh);
   }
 
+  return size;
+}
+
+/**
+ * Draws the cropped upright ROI into `scratchCanvas` and returns the raw
+ * RGBA `Uint8ClampedArray` for ORT fallback GPU unpacking.
+ */
+export function extractRoiRgba(
+  source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
+  srcWidth: number,
+  srcHeight: number,
+  roi: CropRoi,
+  scratchCanvas: HTMLCanvasElement,
+  scratchCtx: CanvasRenderingContext2D,
+  targetSize?: number
+): Uint8ClampedArray {
+  const size = drawRoiToCanvas(
+    source,
+    srcWidth,
+    srcHeight,
+    roi,
+    scratchCanvas,
+    scratchCtx,
+    targetSize
+  );
   return scratchCtx.getImageData(0, 0, size, size).data;
 }

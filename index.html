@@ -118,21 +118,43 @@
             <div id="loader-bar" class="progress-fill" style="width: 0%"></div>
           </div>
           <p id="loader-detail" class="loader-detail">
-            100% on-device via ONNX Runtime WebGPU · cached locally after first load
+            100% on-device via Pure WGSL WebGPU &amp; MediaPipe · zero backend
           </p>
         </section>
 
         <!-- Bottom Floating Control Dock (Mobile Thumb-First) -->
         <nav class="control-dock" aria-label="Primary Controls">
-          <div class="dock-row dock-avatars" role="group" aria-label="Select OpenXR Avatar">
-            <button class="avatar-chip active" data-avatar="avatar1.glb" type="button">Avatar 1</button>
-            <button class="avatar-chip" data-avatar="avatar2.glb" type="button">Avatar 2</button>
-            <button class="avatar-chip" data-avatar="avatar3.glb" type="button">Avatar 3</button>
-            <button class="avatar-chip" data-avatar="avatar4.glb" type="button">Avatar 4</button>
-            <label class="avatar-chip upload-chip" title="Load custom OpenXR .glb avatar">
-              + GLB
-              <input id="input-custom-glb" type="file" accept=".glb,.gltf" hidden />
-            </label>
+          <div class="dock-row dock-top-strip">
+            <div class="dock-avatars" role="group" aria-label="Select OpenXR Avatar">
+              <button class="avatar-chip active" data-avatar="avatar1.glb" type="button">Avatar 1</button>
+              <button class="avatar-chip" data-avatar="avatar2.glb" type="button">Avatar 2</button>
+              <button class="avatar-chip" data-avatar="avatar3.glb" type="button">Avatar 3</button>
+              <button class="avatar-chip" data-avatar="avatar4.glb" type="button">Avatar 4</button>
+              <label class="avatar-chip upload-chip" title="Load custom OpenXR .glb avatar">
+                + GLB
+                <input id="input-custom-glb" type="file" accept=".glb,.gltf" hidden />
+              </label>
+            </div>
+            <div class="mode-segmented" role="group" aria-label="Tracker Engine">
+              <button
+                id="btn-mode-gnm"
+                class="mode-btn active"
+                data-mode="gnm"
+                type="button"
+                title="Google GNM 729-pt + Tongue (Pure WGSL WebGPU)"
+              >
+                GNM HQ
+              </button>
+              <button
+                id="btn-mode-turbo"
+                class="mode-btn"
+                data-mode="turbo"
+                type="button"
+                title="MediaPipe Face Landmarker Turbo (Sustained 30-60 FPS)"
+              >
+                Turbo 60
+              </button>
+            </div>
           </div>
 
           <div class="dock-row dock-actions">
@@ -246,6 +268,7 @@
           <div class="control-group">
             <h2 class="group-label">Diagnostics</h2>
             <dl class="diag-list">
+              <div class="diag-row"><dt>Tracker Mode</dt><dd id="diag-mode" class="mono-stat">GNM HQ</dd></div>
               <div class="diag-row"><dt>GLR Backend</dt><dd id="diag-glr" class="mono-stat">—</dd></div>
               <div class="diag-row"><dt>WebGPU Note</dt><dd id="diag-webgpu-note" class="mono-stat">—</dd></div>
               <div class="diag-row"><dt>Mapper Backend</dt><dd id="diag-mapper" class="mono-stat">—</dd></div>

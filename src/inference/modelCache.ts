@@ -1,4 +1,4 @@
-const MODEL_CACHE_NAME = 'gnm-js-models-v9';
+const MODEL_CACHE_NAME = 'gnm-js-models-v10';
 let cleanedOldCaches = false;
 
 export interface FetchProgress {
@@ -8,6 +8,8 @@ export interface FetchProgress {
 }
 
 export const HF_MODEL_URLS = {
+  glrWgslPlan: './models/glr_wgsl_plan.json',
+  glrWgslWeights: './models/glr_wgsl_fp16.bin',
   glrOnnxFp16: './models/glr_head_small_fp16.onnx',
   glrSmall:
     'https://huggingface.co/google/glr-v4/resolve/main/v4_0/tflite/glr_head_small/model.tflite',

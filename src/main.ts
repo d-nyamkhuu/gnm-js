@@ -7,11 +7,13 @@ import { GlrPredictor } from './inference/glrPredictor';
 import { HF_MODEL_URLS, fetchCachedBinary } from './inference/modelCache';
 import { OpenXRExpressionMapper } from './inference/openxrMapper';
 import { ThermalGovernor } from './inference/thermalGovernor';
+import type { MediaPipeTurboTracker } from './inference/mediapipeTracker';
 import { LandmarkOverlayRenderer } from './ui/landmarkOverlay';
 import { OpenXRRigControls } from './ui/rigControls';
 import type { FrameMetricSample } from './dev/remoteAgent';
 
 type InputMode = 'none' | 'camera' | 'video' | 'image';
+type TrackerMode = 'gnm' | 'turbo';
 
 class GnmWebApp {
   private readonly avatarScene: OpenXRAvatarScene;
@@ -19,12 +21,17 @@ class GnmWebApp {
   private readonly isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
   private readonly thermalGovernor = new ThermalGovernor(this.isMobile, false);
 
+  private trackerMode: TrackerMode =
+    new URLSearchParams(window.location.search).get('mode') === 'turbo' ? 'turbo' : 'gnm';
   private landmarkModel: GnmLandmarkModel | null = null;
   private glr: GlrPredictor | null = null;
   private mapper: OpenXRExpressionMapper | null = null;
   private fitter: GnmLandmarkFitter | null = null;
+  private mpTracker: MediaPipeTurboTracker | null = null;
   private overlay: LandmarkOverlayRenderer | null = null;
   private readonly postprocessor = new OpenXRSignalPostprocessor();
+  private gnmInitPromise: Promise<void> | null = null;
+  private mpInitPromise: Promise<MediaPipeTurboTracker> | null = null;
 
   private inputMode: InputMode = 'none';
   private facingMode: 'user' | 'environment' = 'user';
@@ -64,6 +71,10 @@ class GnmWebApp {
   private readonly loaderDetail = document.getElementById('loader-detail')!;
   private readonly btnCamera = document.getElementById('btn-camera') as HTMLButtonElement;
   private readonly btnCameraLabel = document.getElementById('btn-camera-label')!;
+  private readonly btnModeGnm = document.getElementById('btn-mode-gnm') as HTMLButtonElement | null;
+  private readonly btnModeTurbo = document.getElementById(
+    'btn-mode-turbo'
+  ) as HTMLButtonElement | null;
   private readonly drawer = document.getElementById('controls-drawer')!;
   private readonly chkMirror = document.getElementById('chk-mirror') as HTMLInputElement;
   private readonly chkManual = document.getElementById('chk-manual-mode') as HTMLInputElement;
@@ -71,6 +82,7 @@ class GnmWebApp {
     'chk-thermal-pacing'
   ) as HTMLInputElement | null;
 
+  private readonly diagMode = document.getElementById('diag-mode');
   private readonly diagGlr = document.getElementById('diag-glr')!;
   private readonly diagMapper = document.getElementById('diag-mapper')!;
   private readonly diagGlrMs = document.getElementById('diag-glr-ms')!;
@@ -81,6 +93,7 @@ class GnmWebApp {
   private readonly diagWebGpuNote = document.getElementById('diag-webgpu-note')!;
   private readonly chkForceWasm = document.getElementById('chk-force-wasm') as HTMLInputElement;
   private switchingBackend = false;
+  private switchingMode = false;
 
   constructor() {
     const avatarCanvas = document.getElementById('avatar-canvas') as HTMLCanvasElement;
@@ -115,53 +128,25 @@ class GnmWebApp {
       console.error('Failed to load initial avatar:', err);
     });
 
+    this.syncModeButtons();
+
     try {
-      this.setLoader(5, 'Loading GNM v4.0 landmark basis…', 'Fetching 876 KB 729-vertex head basis');
-      this.landmarkModel = await loadGnmLandmarkModel('./data');
-      this.fitter = new GnmLandmarkFitter(this.landmarkModel);
-      this.overlay = new LandmarkOverlayRenderer(this.overlayCanvas, this.landmarkModel);
+      this.setLoader(3, 'Initializing WebGPU 3D Viewport…', 'Native Metal WebGPU renderer (zero WebGL)');
+      const sharedGpuDevice = await this.avatarScene.init();
+      this.overlay = new LandmarkOverlayRenderer(this.overlayCanvas);
 
-      // Download OpenXR mapper (2.7 MB from HF) and FP16 ONNX GLR (16.7 MB same-origin) with Cache API
-      let mapperLoaded = 0;
-      let mapperTotal = 2_710_000;
-      let glrLoaded = 0;
-      let glrTotal = 16_670_000;
-
-      const updateDownloadProgress = (fromCache: boolean) => {
-        const pct = Math.min(82, 10 + Math.round(((mapperLoaded + glrLoaded) / (mapperTotal + glrTotal)) * 72));
-        const mbDone = ((mapperLoaded + glrLoaded) / 1e6).toFixed(1);
-        const mbAll = ((mapperTotal + glrTotal) / 1e6).toFixed(1);
+      if (this.trackerMode === 'turbo') {
+        this.avatarScene.setTargetRenderFps(60);
         this.setLoader(
-          pct,
-          fromCache ? 'Restoring cached GNM v4 models…' : 'Downloading GNM v4 FP16 models…',
-          `${mbDone} / ${mbAll} MB · 100% client-side (cached after first load)`
+          35,
+          'Loading MediaPipe Turbo 60 FPS…',
+          'Self-hosted WASM SIMD Face Landmarker · zero backend'
         );
-      };
-
-      const [mapperBytes, glrBytes] = await Promise.all([
-        fetchCachedBinary(HF_MODEL_URLS.expressionMapper, (p) => {
-          mapperLoaded = p.loaded;
-          mapperTotal = Math.max(p.total, mapperTotal);
-          updateDownloadProgress(p.fromCache);
-        }),
-        fetchCachedBinary(HF_MODEL_URLS.glrOnnxFp16, (p) => {
-          glrLoaded = p.loaded;
-          glrTotal = Math.max(p.total, glrTotal);
-          updateDownloadProgress(p.fromCache);
-        }),
-      ]);
-
-      this.setLoader(86, 'Initializing OpenXR Expression Mapper…', 'Zero-WASM TypeScript MLP');
-      this.mapper = await OpenXRExpressionMapper.create(mapperBytes);
-      this.diagMapper.textContent = 'JS MLP';
-
-      this.setLoader(
-        92,
-        'Compiling GLR FP16 (WebGPU / WASM)…',
-        'Initializing ONNX Runtime Web & running face accuracy check'
-      );
-      const validationImg = await this.loadValidationImage();
-      this.glr = await GlrPredictor.create(glrBytes, !this.chkForceWasm.checked, validationImg);
+        await this.ensureMediaPipeTracker();
+      } else {
+        this.avatarScene.setTargetRenderFps(30);
+        await this.ensureGnmEngine(sharedGpuDevice);
+      }
       this.updateBackendUi();
 
       this.setLoader(100, 'Ready — 100% on-device', 'Tap Start Camera or Demo Clip to begin');
@@ -180,6 +165,177 @@ class GnmWebApp {
     }
   }
 
+  private ensureGnmEngine(sharedGpuDevice: GPUDevice | null): Promise<void> {
+    if (this.glr && this.mapper && this.fitter) return Promise.resolve();
+    if (this.gnmInitPromise) return this.gnmInitPromise;
+
+    this.gnmInitPromise = (async () => {
+      this.setLoader(5, 'Loading GNM v4.0 landmark basis…', 'Fetching 876 KB 729-vertex head basis');
+      if (!this.landmarkModel) {
+        this.landmarkModel = await loadGnmLandmarkModel('./data');
+        this.fitter = new GnmLandmarkFitter(this.landmarkModel);
+        this.overlay?.setGnmModel(this.landmarkModel);
+      }
+
+      // Probe whether native WebGPU shader-f16 is available so we skip ORT/WASM completely
+      let supportsWgslF16 = false;
+      if (!this.chkForceWasm.checked) {
+        if (sharedGpuDevice?.features.has('shader-f16')) {
+          supportsWgslF16 = true;
+        } else {
+          try {
+            const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;
+            const adapter = gpu ? await gpu.requestAdapter({ powerPreference: 'high-performance' }) : null;
+            supportsWgslF16 = Boolean(adapter?.features.has('shader-f16'));
+          } catch {
+            supportsWgslF16 = false;
+          }
+        }
+      }
+
+      let mapperLoaded = 0;
+      let mapperTotal = 2_710_000;
+      let glrLoaded = 0;
+      let glrTotal = 16_660_000;
+
+      const updateDownloadProgress = (fromCache: boolean) => {
+        const pct = Math.min(82, 10 + Math.round(((mapperLoaded + glrLoaded) / (mapperTotal + glrTotal)) * 72));
+        const mbDone = ((mapperLoaded + glrLoaded) / 1e6).toFixed(1);
+        const mbAll = ((mapperTotal + glrTotal) / 1e6).toFixed(1);
+        this.setLoader(
+          pct,
+          fromCache ? 'Restoring cached GNM v4 models…' : 'Downloading GNM v4 FP16 models…',
+          `${mbDone} / ${mbAll} MB · 100% client-side (cached after first load)`
+        );
+      };
+
+      const mapperPromise = fetchCachedBinary(HF_MODEL_URLS.expressionMapper, (p) => {
+        mapperLoaded = p.loaded;
+        mapperTotal = Math.max(p.total, mapperTotal);
+        updateDownloadProgress(p.fromCache);
+      });
+
+      let wgslPlan: import('./inference/wgsl/wgslGlrRunner').WgslModelPlan | null = null;
+      let wgslWeights: Uint8Array | null = null;
+      let preloadedOnnx: Uint8Array | null = null;
+
+      if (supportsWgslF16) {
+        const [mapperBytes, planBytes, weightBytes] = await Promise.all([
+          mapperPromise,
+          fetchCachedBinary(HF_MODEL_URLS.glrWgslPlan),
+          fetchCachedBinary(HF_MODEL_URLS.glrWgslWeights, (p) => {
+            glrLoaded = p.loaded;
+            glrTotal = Math.max(p.total, glrTotal);
+            updateDownloadProgress(p.fromCache);
+          }),
+        ]);
+        wgslPlan = JSON.parse(new TextDecoder().decode(planBytes));
+        wgslWeights = weightBytes;
+
+        this.setLoader(86, 'Initializing OpenXR Expression Mapper…', 'Zero-WASM TypeScript MLP');
+        this.mapper = await OpenXRExpressionMapper.create(mapperBytes);
+        this.diagMapper.textContent = 'JS MLP';
+      } else {
+        const [mapperBytes, glrBytes] = await Promise.all([
+          mapperPromise,
+          fetchCachedBinary(HF_MODEL_URLS.glrOnnxFp16, (p) => {
+            glrLoaded = p.loaded;
+            glrTotal = Math.max(p.total, glrTotal);
+            updateDownloadProgress(p.fromCache);
+          }),
+        ]);
+        preloadedOnnx = glrBytes;
+
+        this.setLoader(86, 'Initializing OpenXR Expression Mapper…', 'Zero-WASM TypeScript MLP');
+        this.mapper = await OpenXRExpressionMapper.create(mapperBytes);
+        this.diagMapper.textContent = 'JS MLP';
+      }
+
+      this.setLoader(
+        92,
+        supportsWgslF16 ? 'Compiling Pure WGSL FP16 GPU Engine…' : 'Compiling GLR FP16 (WebGPU / WASM)…',
+        supportsWgslF16
+          ? 'Zero-WASM 1-pass compute graph & face accuracy check'
+          : 'Initializing ONNX Runtime Web & running face accuracy check'
+      );
+      const validationImg = await this.loadValidationImage();
+      this.glr = await GlrPredictor.create({
+        preferWebGpu: !this.chkForceWasm.checked,
+        validationImage: validationImg,
+        wgslPlan,
+        wgslWeights,
+        sharedGpuDevice,
+        loadOnnxBytes: async () => preloadedOnnx ?? fetchCachedBinary(HF_MODEL_URLS.glrOnnxFp16),
+      });
+    })().catch((err) => {
+      this.gnmInitPromise = null;
+      throw err;
+    });
+
+    return this.gnmInitPromise;
+  }
+
+  private ensureMediaPipeTracker(): Promise<MediaPipeTurboTracker> {
+    if (this.mpTracker) return Promise.resolve(this.mpTracker);
+    if (this.mpInitPromise) return this.mpInitPromise;
+
+    this.mpInitPromise = (async () => {
+      const { MediaPipeTurboTracker } = await import('./inference/mediapipeTracker');
+      const tracker = await MediaPipeTurboTracker.create();
+      this.mpTracker = tracker;
+      return tracker;
+    })().catch((err) => {
+      this.mpInitPromise = null;
+      throw err;
+    });
+
+    return this.mpInitPromise;
+  }
+
+  private syncModeButtons(): void {
+    this.btnModeGnm?.classList.toggle('active', this.trackerMode === 'gnm');
+    this.btnModeTurbo?.classList.toggle('active', this.trackerMode === 'turbo');
+    if (this.diagMode) {
+      this.diagMode.textContent =
+        this.trackerMode === 'turbo' ? 'Turbo 60 (MediaPipe)' : 'GNM HQ (68+Tongue)';
+    }
+  }
+
+  async setTrackerMode(mode: TrackerMode): Promise<void> {
+    if (this.switchingMode) return;
+    if (this.trackerMode === mode && this.isReady()) return;
+
+    this.switchingMode = true;
+    this.runtimeBadge.textContent = mode === 'turbo' ? 'Loading Turbo…' : 'Loading GNM HQ…';
+    this.diagStatus.textContent =
+      mode === 'turbo' ? 'Loading MediaPipe Turbo…' : 'Loading GNM HQ engine…';
+    try {
+      if (mode === 'turbo') {
+        await this.ensureMediaPipeTracker();
+      } else {
+        await this.ensureGnmEngine(this.avatarScene.gpuDevice);
+      }
+      this.trackerMode = mode;
+      this.avatarScene.setTargetRenderFps(mode === 'turbo' ? 60 : 30);
+      this.resetTrackers();
+      this.syncModeButtons();
+      this.updateBackendUi();
+
+      if (this.inputMode === 'image') {
+        this.pendingImageFrame = true;
+        this.startInferenceLoop();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[GNM-JS] Failed to switch to ${mode}:`, err);
+      this.diagStatus.textContent = msg.slice(0, 64);
+      this.syncModeButtons();
+      this.updateBackendUi();
+    } finally {
+      this.switchingMode = false;
+    }
+  }
+
   private loadValidationImage(): Promise<HTMLImageElement | null> {
     return new Promise((resolve) => {
       const img = new Image();
@@ -190,9 +346,22 @@ class GnmWebApp {
   }
 
   private updateBackendUi(): void {
+    this.syncModeButtons();
+    if (this.trackerMode === 'turbo' && this.mpTracker) {
+      this.runtimeBadge.textContent = this.mpTracker.shortBadgeLabel;
+      this.diagGlr.textContent = this.mpTracker.backendLabel;
+      this.diagMapper.textContent = 'ARKit→OpenXR (52→68)';
+      this.diagWebGpuNote.textContent =
+        this.avatarScene.rendererBackend === 'WebGPU' ? 'Avatar WebGPU 60Hz' : 'Avatar WebGL2';
+      this.diagStatus.textContent = 'Ready';
+      return;
+    }
     if (!this.glr) return;
     this.diagGlr.textContent = this.glr.backendLabel;
-    this.runtimeBadge.textContent = `ORT · ${this.glr.shortBadgeLabel}`;
+    this.diagMapper.textContent = 'JS MLP';
+    this.runtimeBadge.textContent = this.glr.shortBadgeLabel.startsWith('WGSL')
+      ? this.glr.shortBadgeLabel
+      : `ORT · ${this.glr.shortBadgeLabel}`;
     this.chkForceWasm.checked = this.glr.accelerator === 'wasm';
     this.diagWebGpuNote.textContent =
       this.glr.fallbackReason ??
@@ -210,11 +379,31 @@ class GnmWebApp {
       this.glr = null;
       await old?.dispose();
 
-      const [glrBytes, validationImg] = await Promise.all([
-        fetchCachedBinary(HF_MODEL_URLS.glrOnnxFp16),
-        this.loadValidationImage(),
-      ]);
-      this.glr = await GlrPredictor.create(glrBytes, preferWebGpu, validationImg);
+      let wgslPlan: import('./inference/wgsl/wgslGlrRunner').WgslModelPlan | null = null;
+      let wgslWeights: Uint8Array | null = null;
+      if (preferWebGpu) {
+        try {
+          const [planBytes, weightBytes] = await Promise.all([
+            fetchCachedBinary(HF_MODEL_URLS.glrWgslPlan),
+            fetchCachedBinary(HF_MODEL_URLS.glrWgslWeights),
+          ]);
+          wgslPlan = JSON.parse(new TextDecoder().decode(planBytes));
+          wgslWeights = weightBytes;
+        } catch {
+          wgslPlan = null;
+          wgslWeights = null;
+        }
+      }
+
+      const validationImg = await this.loadValidationImage();
+      this.glr = await GlrPredictor.create({
+        preferWebGpu,
+        validationImage: validationImg,
+        wgslPlan,
+        wgslWeights,
+        sharedGpuDevice: this.avatarScene.gpuDevice,
+        loadOnnxBytes: () => fetchCachedBinary(HF_MODEL_URLS.glrOnnxFp16),
+      });
       this.updateBackendUi();
       if (reason) this.diagStatus.textContent = reason;
     } catch (err) {
@@ -332,9 +521,18 @@ class GnmWebApp {
       });
     });
 
+    // Tracker Mode segmented switcher (GNM HQ vs Turbo 60 MediaPipe)
+    this.btnModeGnm?.addEventListener('click', () => {
+      void this.setTrackerMode('gnm');
+    });
+    this.btnModeTurbo?.addEventListener('click', () => {
+      void this.setTrackerMode('turbo');
+    });
+
     // Zero / Calibrate neutral head & gaze pose
     document.getElementById('btn-calibrate')?.addEventListener('click', () => {
       this.fitter?.calibrateNeutralPose();
+      this.mpTracker?.calibrateNeutralPose();
     });
 
     // PiP expand/collapse
@@ -469,7 +667,7 @@ class GnmWebApp {
           facingMode: { ideal: this.facingMode },
           width: { ideal: 640 },
           height: { ideal: 480 },
-          frameRate: { ideal: 30 },
+          frameRate: { ideal: this.trackerMode === 'turbo' ? 60 : 30 },
         },
         audio: false,
       });
@@ -575,6 +773,7 @@ class GnmWebApp {
   private resetTrackers(): void {
     this.glr?.resetTracking();
     this.fitter?.reset();
+    this.mpTracker?.resetTracking();
     this.postprocessor.reset();
     this.thermalGovernor.reset();
     this.nextAllowedInferAt = 0;
@@ -657,7 +856,7 @@ class GnmWebApp {
           return;
         }
 
-        if (!this.glr || !this.mapper || !this.fitter || this.switchingBackend) {
+        if (!this.isReady()) {
           setTimeout(() => {
             stepInFlight = false;
             kick();
@@ -687,9 +886,10 @@ class GnmWebApp {
           const curTime = this.videoEl.currentTime;
           const now = performance.now();
           const seqAtStart = videoFrameSeq;
+          const minGap = this.trackerMode === 'turbo' ? 15 : 33;
           const isNewFrame = hasRvfc
             ? seqAtStart !== lastProcessedSeq
-            : curTime !== lastVideoTime || now - lastInferEnd >= 33;
+            : curTime !== lastVideoTime || now - lastInferEnd >= minGap;
           if (isNewFrame) {
             lastVideoTime = curTime;
             lastProcessedSeq = seqAtStart;
@@ -710,7 +910,7 @@ class GnmWebApp {
 
         // If WebGPU throws mid-session (e.g. mobile Safari Metal error or device lost),
         // seamlessly switch GLR to CPU WASM and keep tracking alive.
-        if (this.glr?.accelerator === 'webgpu') {
+        if (this.trackerMode === 'gnm' && this.glr?.accelerator === 'webgpu') {
           await this.switchGlrBackend(false, `WebGPU error → WASM`);
         }
       }
@@ -728,11 +928,73 @@ class GnmWebApp {
     srcH: number,
     isStaticImage: boolean
   ): Promise<{ glrMs: number; totalMs: number; cooldownMs: number }> {
+    const frameStart = performance.now();
+
+    // Mode B: MediaPipe Face Landmarker Turbo (sustained 30-60 FPS, ~0.15 GFLOPs)
+    if (this.trackerMode === 'turbo') {
+      if (!this.mpTracker) {
+        return { glrMs: 0, totalMs: 0, cooldownMs: 0 };
+      }
+      const mpPred = this.mpTracker.predictFrame(source, srcW, srcH, {
+        expressionGain: this.expressionGain,
+        smoothingAlpha: isStaticImage ? 0 : this.temporalSmoothness,
+        staticRefine: isStaticImage,
+      });
+
+      if (this.showLandmarks) {
+        this.overlay?.drawMediaPipeLandmarks(
+          mpPred.imageCoords,
+          mpPred.landmarkCount,
+          srcW,
+          srcH
+        );
+      }
+
+      if (mpPred.valid && !this.manualMode) {
+        this.avatarScene.setPose(
+          {
+            openxrWeights: mpPred.openxrWeights,
+            headRotVec: mpPred.headRotVec,
+            leftEyeRotVec: mpPred.leftEyeRotVec,
+            rightEyeRotVec: mpPred.rightEyeRotVec,
+            mirror: this.mirror,
+          },
+          isStaticImage
+        );
+
+        const now = performance.now();
+        if (this.drawer.classList.contains('open') && now - this.lastUiSync > 80) {
+          this.rigControls.syncSlidersFromWeights(mpPred.openxrWeights);
+          this.lastUiSync = now;
+        }
+      }
+
+      const totalMs = performance.now() - frameStart;
+      this.updateFrameRate(totalMs, isStaticImage);
+      this.diagGlrMs.textContent = `${mpPred.inferenceMs.toFixed(1)} ms`;
+      this.diagFitMs.textContent = '0.00 ms';
+      this.diagMapMs.textContent = '0.05 ms';
+      this.diagSigma.textContent = mpPred.valid ? 'MP-478' : 'searching';
+      this.diagStatus.textContent = mpPred.valid
+        ? `Turbo 60 (${this.mpTracker.delegate})`
+        : 'Searching face…';
+      this.frameMetricsListener?.({
+        t: performance.now(),
+        glrMs: mpPred.inferenceMs,
+        fitMs: 0,
+        mapMs: 0,
+        totalMs,
+        sigma: 0,
+        valid: mpPred.valid,
+      });
+      return { glrMs: mpPred.inferenceMs, totalMs, cooldownMs: 0 };
+    }
+
+    // Mode A: Google GNM HQ (729-pt + Tongue, Pure WGSL WebGPU)
     if (!this.glr || !this.mapper || !this.fitter) {
       return { glrMs: 0, totalMs: 0, cooldownMs: 0 };
     }
 
-    const frameStart = performance.now();
     const glrPred = await this.glr.predictFrame(source, srcW, srcH, {
       forceBootstrap: isStaticImage,
     });
@@ -837,11 +1099,16 @@ class GnmWebApp {
   }
 
   isReady(): boolean {
-    return Boolean(this.glr && this.mapper && this.fitter && !this.switchingBackend);
+    if (this.switchingBackend || this.switchingMode) return false;
+    return this.trackerMode === 'turbo'
+      ? Boolean(this.mpTracker)
+      : Boolean(this.glr && this.mapper && this.fitter);
   }
 
   getDiagnosticsSnapshot(): Record<string, unknown> {
     return {
+      trackerMode: this.trackerMode,
+      mpDelegate: this.mpTracker?.delegate ?? null,
       inputMode: this.inputMode,
       fps: this.fpsReadout.textContent,
       latency: this.latencyReadout.textContent,
@@ -853,6 +1120,7 @@ class GnmWebApp {
       mapMs: this.diagMapMs.textContent,
       sigma: this.diagSigma.textContent,
       status: this.diagStatus.textContent,
+      rendererBackend: this.avatarScene.rendererBackend,
       zeroCopyGpuNorm: this.glr?.zeroCopyVideoActive ?? false,
       showLandmarks: this.showLandmarks,
       thermalGovernor: this.thermalGovernor.getStatusSummary(),
@@ -932,8 +1200,8 @@ class GnmWebApp {
       frames++;
       const capRem = frameBudgetMs > 0 ? frameBudgetMs - (performance.now() - fStart) : 0;
       const waitMs = Math.max(capRem, res.cooldownMs);
-      if (waitMs > 1.5) {
-        await new Promise((r) => setTimeout(r, waitMs));
+      if (waitMs > 1.5 || this.trackerMode === 'turbo') {
+        await new Promise((r) => setTimeout(r, waitMs > 1.5 ? waitMs : 0));
       }
     }
     const elapsedSec = (performance.now() - start) / 1000;
