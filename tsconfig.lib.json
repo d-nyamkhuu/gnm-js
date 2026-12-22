@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "emitDeclarationOnly": true,
+    "declaration": true,
+    "declarationMap": true,
+    "outDir": "dist-lib/types",
+    "rootDir": "src",
+    "allowImportingTsExtensions": false
+  },
+  "include": ["src/index.ts", "src/core.ts", "src/lib/**/*", "src/avatar/**/*", "src/gnm/**/*", "src/inference/**/*", "src/ui/**/*"],
+  "exclude": ["src/main.ts", "src/dev/**/*"]
+}

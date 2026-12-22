@@ -65,7 +65,10 @@ async function probeDevice(): Promise<{
  *   always restores full multi-threaded SIMD WASM when falling back to CPU:
  *   up to 8 threads on Windows/macOS/Linux desktop, 4 on Android, 2 on iOS.
  */
-export async function initOrtRuntime(preferWebGpu = true): Promise<OrtGlrCapabilities> {
+export async function initOrtRuntime(
+  preferWebGpu = true,
+  wasmBaseUrl?: string
+): Promise<OrtGlrCapabilities> {
   const [ort, probe] = await Promise.all([loadOrtModule(), probeDevice()]);
   const coi = Boolean(globalThis.crossOriginIsolated);
   const hw = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 1;
@@ -79,11 +82,17 @@ export async function initOrtRuntime(preferWebGpu = true): Promise<OrtGlrCapabil
       : 1;
 
   if (!ortBaseConfigured) {
-    ort.env.wasm.wasmPaths = new URL('./wasm/ort/', window.location.href).href;
+    ort.env.wasm.wasmPaths = wasmBaseUrl
+      ? wasmBaseUrl.endsWith('/')
+        ? wasmBaseUrl
+        : `${wasmBaseUrl}/`
+      : new URL('./wasm/ort/', window.location.href).href;
     ort.env.wasm.simd = true;
     ort.env.wasm.proxy = false;
     ort.env.logLevel = 'error';
     ortBaseConfigured = true;
+  } else if (wasmBaseUrl) {
+    ort.env.wasm.wasmPaths = wasmBaseUrl.endsWith('/') ? wasmBaseUrl : `${wasmBaseUrl}/`;
   }
   // Always update numThreads so falling back from WebGPU -> WASM never gets stuck at 1 thread!
   ort.env.wasm.numThreads = targetThreads;
@@ -238,9 +247,10 @@ export class OrtGlrSession {
   static async create(
     onnxBytes: Uint8Array,
     provider: ActiveAccelerator,
-    enableGraphCapture = false
+    enableGraphCapture = false,
+    wasmBaseUrl?: string
   ): Promise<OrtGlrSession> {
-    await initOrtRuntime(provider === 'webgpu');
+    await initOrtRuntime(provider === 'webgpu', wasmBaseUrl);
     const ort = await loadOrtModule();
 
     const probe = await probeDevice();

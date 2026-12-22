@@ -112,6 +112,87 @@ Shown at top of this README: zero-backend dual-mode tracking across Windows, mac
 
 ---
 
+## Use as a Library (`gnm-js` & `gnm-js/core`)
+
+`gnm-js` is packaged as a reusable TypeScript/ESM SDK with two entrypoints so you can plug real-time client-side face tracking into **any 3D character** and feed **any input** (`<video>`, webcam, WebRTC stream, `<img>`, `<canvas>`, or `ImageBitmap`):
+
+| Entrypoint | Includes Three.js? | Best For |
+| --- | --- | --- |
+| `gnm-js` (`src/index.ts`) | Peer (`three >= 0.160`) | Driving any custom Three.js `.glb` character with `GnmTracker` + `OpenXRAvatarDriver` (or the turn-key `OpenXRAvatarScene`) |
+| `gnm-js/core` (`src/core.ts`) | **No (zero Three.js)** | Headless tracking for Babylon.js, PlayCanvas, React Three Fiber, Godot/Unity WebGL bridges, or WebSocket/WebRTC streaming |
+
+### 1. Drive Your Own Three.js 3D Character
+
+`OpenXRAvatarDriver` attaches directly to any `THREE.Object3D` in your own Three.js scene and automatically binds:
+- **Khronos OpenXR 68** blendshapes (`JawDrop`, `LipCornerPullerL`, `TongueOut`, …)
+- **Apple ARKit 52 / Ready Player Me / Blender Faceit** blendshapes (`jawOpen`, `mouthSmileLeft`, `eyeBlinkLeft`, `tongueOut`, … via `arkitAutoMap: true`)
+- **Custom rigs** via `blendshapeMap` and `bones` overrides (`neckBase`, `neckMid`, `head`, `leftEye`, `rightEye`)
+
+```ts
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { GnmTracker, OpenXRAvatarDriver, openCameraStream } from 'gnm-js';
+
+// 1. Load your own rigged .glb character (OpenXR 68, ARKit 52, Ready Player Me, or custom)
+const gltf = await new GLTFLoader().loadAsync('/my-character.glb');
+scene.add(gltf.scene);
+
+const driver = new OpenXRAvatarDriver(gltf.scene, {
+  mirror: true,
+  arkitAutoMap: true, // auto-maps ARKit 52 / Ready Player Me names to OpenXR 68
+  // Optional overrides for custom bone/morph names:
+  // bones: { head: 'Head', leftEye: 'LeftEye', rightEye: 'RightEye' },
+  // blendshapeMap: { MySmileL: 'LipCornerPullerL', MyJawOpen: 'JawDrop' },
+});
+
+// 2. Create tracker ('auto' | 'gnm' | 'turbo') pointing to self-hosted or CDN model assets
+const tracker = await GnmTracker.create({
+  mode: 'auto',
+  assetsBaseUrl: 'https://d-nyamkhuu.github.io/gnm-js/', // or your own './' static path
+});
+
+// 3. Stream from webcam (or pass any <video>, <canvas>, <img>, or ImageBitmap)
+const cam = await openCameraStream(videoEl, { facingMode: 'user', frameRate: 60 });
+const stream = tracker.startStream(videoEl, (frame) => driver.applyFrame(frame));
+
+// 4. Advance smooth pose/blendshape interpolation in your render loop
+driver.update(dtSec);
+```
+
+### 2. Headless Tracking with Any Input (`gnm-js/core`)
+
+Import from `gnm-js/core` when you want raw 68-channel OpenXR weights, 3D head pose (`headRotVec`), binocular eye gaze, and dense landmarks without pulling in `three`:
+
+```ts
+import { GnmTracker, OpenXRIdx, openxrWeightsToRecord } from 'gnm-js/core';
+
+const tracker = await GnmTracker.create({
+  mode: 'turbo', // switch anytime via `await tracker.setMode('gnm')`
+  assetsBaseUrl: '/assets/gnm/',
+});
+
+// Track a single <img>, <video>, <canvas>, or ImageBitmap:
+const frame = await tracker.predict(myCanvasOrImage, { staticImage: true });
+
+if (frame.valid) {
+  const jawDrop = frame.openxrWeights[OpenXRIdx.JAW_DROP];
+  const [rx, ry, rz] = frame.headRotVec;
+  const named = openxrWeightsToRecord(frame.openxrWeights); // { JawDrop: 0.42, ... }
+}
+```
+
+### Complete Runnable Examples & Hosting Assets
+
+- Three.js custom character example: [`examples/custom-threejs-avatar.ts`](examples/custom-threejs-avatar.ts)
+- Headless custom input example: [`examples/headless-custom-input.ts`](examples/headless-custom-input.ts)
+- **Self-hosting assets:** Copy `public/models/`, `public/data/`, `public/mediapipe/`, and `public/wasm/ort/` to your static server or CDN and pass its base URL as `assetsBaseUrl` (or pass fine-grained overrides via `assetUrls`).
+- **Build the ESM library + TypeScript declarations (`dist-lib/`):**
+  ```bash
+  npm run build:lib
+  ```
+
+---
+
 ## Quick Start
 
 ```bash
@@ -119,10 +200,11 @@ npm install
 npm run dev
 ```
 
-Build a 100% static production bundle (deployable to GitHub Pages, Vercel, Netlify, or Cloudflare Pages with zero backend):
+Build the static demo app (`dist/`) or the reusable ESM library + `.d.ts` declarations (`dist-lib/`):
 
 ```bash
-npm run build
+npm run build       # Static web app (GitHub Pages / Vercel / Netlify / Cloudflare Pages)
+npm run build:lib   # Reusable ESM library + TypeScript types (gnm-js & gnm-js/core)
 npm run preview
 ```
 

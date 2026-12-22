@@ -1,12 +1,32 @@
 {
   "name": "gnm-js",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.2.0",
   "type": "module",
-  "description": "Real-time client-side Google GNM Head Prediction and OpenXR 3D Avatar manipulation in the browser via LiteRT.js and Three.js",
+  "description": "100% client-side, zero-backend facial & Khronos OpenXR 3D avatar tracking library (Pure WGSL WebGPU + MediaPipe Turbo 60) for Three.js and any WebGL/WebGPU engine",
+  "main": "./dist-lib/index.js",
+  "module": "./dist-lib/index.js",
+  "types": "./dist-lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist-lib/types/index.d.ts",
+      "import": "./dist-lib/index.js"
+    },
+    "./core": {
+      "types": "./dist-lib/types/core.d.ts",
+      "import": "./dist-lib/core.js"
+    }
+  },
+  "files": [
+    "dist-lib",
+    "public/data",
+    "public/models",
+    "public/mediapipe",
+    "public/wasm"
+  ],
   "scripts": {
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",
+    "build:lib": "vite build --config vite.lib.config.ts && tsc -p tsconfig.lib.json",
     "preview": "vite preview --host",
     "typecheck": "tsc --noEmit"
   },
@@ -14,6 +34,14 @@
     "@mediapipe/tasks-vision": "^1.5.0",
     "onnxruntime-web": "^1.31.1",
     "three": "^0.176.0"
+  },
+  "peerDependencies": {
+    "three": ">=0.160.0"
+  },
+  "peerDependenciesMeta": {
+    "three": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/three": "^0.176.0",

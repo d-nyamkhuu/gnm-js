@@ -17,6 +17,7 @@ export interface GlrCreateOptions {
   wgslPlan?: WgslModelPlan | null;
   wgslWeights?: Uint8Array | null;
   sharedGpuDevice?: GPUDevice | null;
+  wasmBaseUrl?: string;
   loadOnnxBytes: () => Promise<Uint8Array>;
 }
 
@@ -126,7 +127,15 @@ export class GlrPredictor {
   }
 
   static async create(opts: GlrCreateOptions): Promise<GlrPredictor> {
-    const { preferWebGpu, validationImage, wgslPlan, wgslWeights, sharedGpuDevice, loadOnnxBytes } = opts;
+    const {
+      preferWebGpu,
+      validationImage,
+      wgslPlan,
+      wgslWeights,
+      sharedGpuDevice,
+      wasmBaseUrl,
+      loadOnnxBytes,
+    } = opts;
     const notes: string[] = [];
 
     // 1. Primary path: Zero-WASM Static-Graph Pure WGSL WebGPU FP16 Engine (1 compute pass, 0 allocations)
@@ -153,7 +162,10 @@ export class GlrPredictor {
     }
 
     // 2. Fallback path: ONNX Runtime Web (WebGPU -> multi-threaded WASM SIMD)
-    const [onnxBytes, caps] = await Promise.all([loadOnnxBytes(), initOrtRuntime(preferWebGpu)]);
+    const [onnxBytes, caps] = await Promise.all([
+      loadOnnxBytes(),
+      initOrtRuntime(preferWebGpu, wasmBaseUrl),
+    ]);
     const isIos =
       /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -200,7 +212,12 @@ export class GlrPredictor {
     for (const attempt of attempts) {
       let session: OrtGlrSession;
       try {
-        session = await OrtGlrSession.create(onnxBytes, attempt.provider, attempt.graphCapture);
+        session = await OrtGlrSession.create(
+          onnxBytes,
+          attempt.provider,
+          attempt.graphCapture,
+          wasmBaseUrl
+        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         console.warn(`[GLR] ${attempt.label} session init failed:`, err);

@@ -176,8 +176,15 @@ export class MediaPipeTurboTracker {
     this.shortBadgeLabel = `Turbo MP-${delegate}`;
   }
 
-  static async create(options?: { delegate?: 'CPU' | 'GPU' }): Promise<MediaPipeTurboTracker> {
-    const params = new URLSearchParams(window.location.search);
+  static async create(options?: {
+    delegate?: 'CPU' | 'GPU';
+    assetsBaseUrl?: string;
+    wasmPath?: string;
+    modelAssetPath?: string;
+  }): Promise<MediaPipeTurboTracker> {
+    const params = new URLSearchParams(
+      typeof window !== 'undefined' ? window.location.search : ''
+    );
     const paramDel = params.get('mpDelegate')?.toUpperCase();
 
     // MediaPipe Face Landmarker is only ~0.15 GFLOPs: WASM SIMD XNNPACK (`CPU`) runs in
@@ -190,9 +197,14 @@ export class MediaPipeTurboTracker {
       preferred = paramDel;
     }
 
-    const baseUrl = new URL('./mediapipe/', window.location.href).href;
-    const wasmPath = `${baseUrl}wasm`;
-    const modelAssetPath = `${baseUrl}face_landmarker.task`;
+    const rootBase = options?.assetsBaseUrl
+      ? options.assetsBaseUrl.endsWith('/')
+        ? options.assetsBaseUrl
+        : `${options.assetsBaseUrl}/`
+      : './';
+    const baseUrl = new URL('mediapipe/', new URL(rootBase, window.location.href)).href;
+    const wasmPath = options?.wasmPath ?? `${baseUrl}wasm`;
+    const modelAssetPath = options?.modelAssetPath ?? `${baseUrl}face_landmarker.task`;
 
     const fileset = await FilesetResolver.forVisionTasks(wasmPath);
 

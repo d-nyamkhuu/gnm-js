@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OPENXR_EXPRESSION_NAMES, OpenXRIdx } from '../gnm/openxrPostprocess';
+import { ARKIT_NAME_TO_OPENXR_INDEX } from '../lib/openxrAvatarDriver';
 
 interface BoneSlot {
   bone: THREE.Object3D;
@@ -325,8 +326,8 @@ export class OpenXRAvatarScene {
         let matched = 0;
         for (const [rawName, morphIdx] of Object.entries(mesh.morphTargetDictionary)) {
           const norm = normalizeName(rawName);
-          const oxrIdx = CANONICAL_NORM_TO_IDX.get(norm);
-          if (oxrIdx !== undefined) {
+          const oxrIdx = CANONICAL_NORM_TO_IDX.get(norm) ?? ARKIT_NAME_TO_OPENXR_INDEX[norm];
+          if (oxrIdx !== undefined && map[oxrIdx] === -1) {
             map[oxrIdx] = morphIdx;
             matched++;
           } else if (norm === 'tonguetipalveolar' && map[OpenXRIdx.TONGUE_UP] === -1) {
