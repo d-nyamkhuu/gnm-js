@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Procedural 68-OpenXR Pixar-style 3D Character Generator (`avatar1.glb` - `avatar4.glb`).
+Procedural 68-OpenXR stylized cartoon 3D Character Generator (`avatar1.glb` - `avatar4.glb`).
 
 Generates 4 expressive, funny, stylized 3D characters in binary glTF 2.0 (`.glb`)
 format with full Khronos `XR_ANDROID_face_tracking` compatibility:
@@ -10,7 +10,7 @@ format with full Khronos `XR_ANDROID_face_tracking` compatibility:
     using glTF 2.0 sparse accessors (~1.5 MB per character)
   - Enclosed dark 3D mouth cavity with upper/lower cartoon teeth and articulated 3D tongue
   - Smooth concentric 3D upper & lower eyelids that close cleanly over glossy eyeballs
-  - Embedded 512x512 Pixar-style fibrous iris PNG textures
+  - Embedded 512x512 stylized cartoon fibrous iris PNG textures
 
 Characters:
   1. avatar1.glb — Bloop  (Goofy Mint-Teal Monster Buddy with horns & hoodie)
@@ -546,7 +546,7 @@ def build_sculpted_head_with_mouth(
     spec: CharacterSpec,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[Tuple[int, int]], Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
     """
-    Builds a smooth high-resolution Pixar head with welded cheek/back normals (zero horizontal seam!),
+    Builds a smooth high-resolution stylized head with welded cheek/back normals (zero horizontal seam!),
     plus a SEPARATE double-sided deep maroon inner oral cavity mesh so opening the mouth NEVER
     reveals the neck or background slits!
     """
@@ -611,7 +611,7 @@ def build_sculpted_head_with_mouth(
         z -= (0.022 if spec.kind != "frog" else 0.014) * sock
         eye_occ = np.maximum(eye_occ, sock)
 
-    # 4. Smooth Pixar mouth slit + soft lip cushions
+    # 4. Smooth stylized mouth slit + soft lip cushions
     mouth_ang = math.asin(min(0.86, spec.mouth_half_w / max(0.05, spec.head_rx)))
     in_mouth_lon = np.abs(theta) <= mouth_ang
     t_lon = np.clip(np.abs(theta) / mouth_ang, 0.0, 1.0)
@@ -1248,7 +1248,7 @@ def build_accents(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndarr
         )
 
     elif spec.kind == "cat":
-        # Smoothly seated plump Pixar cat ears (zero outer overhang notch!)
+        # Smoothly seated plump stylized cat ears (zero outer overhang notch!)
         for sx in (-1.0, 1.0):
             t = np.linspace(0.0, 1.0, 16)
             ex = sx * (0.058 + 0.042 * t)
@@ -1560,9 +1560,9 @@ class GlbWriter:
         bin_data = b"".join(self.bin_chunks)
 
         gltf = {
-            "asset": {"version": "2.0", "generator": "GNM-JS Pixar OpenXR Generator v2"},
+            "asset": {"version": "2.0", "generator": "GNM-JS Stylized OpenXR Generator v2"},
             "scene": 0,
-            "scenes": [{"name": "PixarOpenXRScene", "nodes": root_nodes, "extras": scene_extras}],
+            "scenes": [{"name": "StylizedOpenXRScene", "nodes": root_nodes, "extras": scene_extras}],
             "nodes": self.nodes,
             "meshes": self.meshes,
             "materials": self.materials,
@@ -1597,16 +1597,16 @@ def generate_character_glb(spec: CharacterSpec, out_dir: str) -> str:
     eye_png = make_eyeball_texture(spec.iris_rgb, spec.iris_ring_rgb, cat_slit=spec.cat_slit)
     eye_tex = w.add_png_texture(eye_png)
 
-    mat_skin = w.add_material("pixar_skin", roughness=0.56, metallic=0.0)
-    mat_lids = w.add_material("pixar_lids", roughness=0.52, metallic=0.0, double_sided=True)
-    mat_mouth_in = w.add_material("pixar_mouth_cavity", roughness=0.88, metallic=0.0, double_sided=True)
-    mat_brow = w.add_material("pixar_brow", roughness=0.74, metallic=0.0)
-    mat_teeth = w.add_material("pixar_teeth", roughness=0.16, metallic=0.0)
-    mat_tongue = w.add_material("pixar_tongue", roughness=0.20, metallic=0.0)
-    mat_eye = w.add_material("pixar_eye", roughness=0.05, metallic=0.0, tex_idx=eye_tex)
-    mat_torso = w.add_material("pixar_outfit", roughness=0.68, metallic=0.0)
+    mat_skin = w.add_material("stylized_skin", roughness=0.56, metallic=0.0)
+    mat_lids = w.add_material("stylized_lids", roughness=0.52, metallic=0.0, double_sided=True)
+    mat_mouth_in = w.add_material("stylized_mouth_cavity", roughness=0.88, metallic=0.0, double_sided=True)
+    mat_brow = w.add_material("stylized_brow", roughness=0.74, metallic=0.0)
+    mat_teeth = w.add_material("stylized_teeth", roughness=0.16, metallic=0.0)
+    mat_tongue = w.add_material("stylized_tongue", roughness=0.20, metallic=0.0)
+    mat_eye = w.add_material("stylized_eye", roughness=0.05, metallic=0.0, tex_idx=eye_tex)
+    mat_torso = w.add_material("stylized_outfit", roughness=0.68, metallic=0.0)
     mat_prop = w.add_material(
-        "pixar_prop",
+        "stylized_prop",
         roughness=0.22 if spec.kind == "frog" else 0.16,
         metallic=0.72 if spec.kind == "frog" else 0.05,
         emissive=(0.14, 0.72, 0.85) if spec.kind == "alien" else None,

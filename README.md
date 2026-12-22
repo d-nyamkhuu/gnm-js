@@ -11,9 +11,9 @@
 
 ## Meet the OpenXR Cast
 
-GNM-JS ships with **4 original procedural Pixar-style 3D OpenXR characters** (`scripts/generate_pixar_avatars.py`, ~1.7 MB each with glTF 2.0 sparse morph compression), plus drag-and-drop upload for any custom Khronos OpenXR `.glb` avatar:
+GNM-JS ships with **4 original procedural stylized 3D OpenXR characters** (`scripts/generate_stylized_avatars.py`, ~1.7 MB each with glTF 2.0 sparse morph compression), plus drag-and-drop upload for any custom Khronos OpenXR `.glb` avatar:
 
-![Pixar-Style OpenXR Cast: Bloop, Ribbit, Mochi, and Zorp](docs/images/pixar_cast_showcase.png)
+![Stylized OpenXR Cast: Bloop, Ribbit, Mochi, and Zorp](docs/images/stylized_cast_showcase.png)
 
 | Character | File | Full 68-OpenXR + 5-Bone Rig Highlights |
 | --- | --- | --- |
@@ -103,12 +103,12 @@ Hardware soak profiling across 6 engine generations revealed an important Apple 
 ## Visual Progress Snapshots
 
 ### Early Prototype (`LiteRT · WASM`, 1,293 ms/frame)
-First working browser milestone proving 729-point GNM inference, 3D Gauss-Newton fitting, and 68-channel OpenXR rig control before WebGPU / Pure WGSL / Pixar character upgrades:
+First working browser milestone proving 729-point GNM inference, 3D Gauss-Newton fitting, and 68-channel OpenXR rig control before WebGPU / Pure WGSL / stylized character upgrades:
 
 ![Early LiteRT WASM Prototype](docs/images/progress_early_litert_wasm.png)
 
-### Final Release (`Pure WGSL v5` + `MediaPipe Turbo 60` + Unified `WebGPURenderer` + Pixar OpenXR Cast)
-Shown at top of this README: zero-backend dual-mode tracking with real-time landmark overlay, 60 Hz WebGPU rendering, and 4 stylized Pixar-like OpenXR characters.
+### Final Release (`Pure WGSL v5` + `MediaPipe Turbo 60` + Cross-Platform 3D Renderer + Stylized OpenXR Cast)
+Shown at top of this README: zero-backend dual-mode tracking across Windows, macOS, Linux, Android, and iOS with real-time landmark overlay, 60 Hz hardware-accelerated 3D rendering, and 4 stylized 3D OpenXR characters.
 
 ---
 
@@ -138,9 +138,9 @@ On first load, assets are cached locally via the browser Cache API, and `public/
 
 ## Regenerating Derived Assets
 
-1. **Regenerate the 4 Pixar-style 68-OpenXR `.glb` characters (`public/avatars/avatar1.glb`–`avatar4.glb`):**
+1. **Regenerate the 4 stylized 68-OpenXR `.glb` characters (`public/avatars/avatar1.glb`–`avatar4.glb`):**
    ```bash
-   python3 scripts/generate_pixar_avatars.py
+   python3 scripts/generate_stylized_avatars.py
    ```
 2. **Regenerate the Pure WGSL FP16 graph & weights (`public/models/glr_wgsl_plan.json`, `glr_wgsl_fp16.bin`):**
    ```bash
@@ -172,5 +172,5 @@ On first load, assets are cached locally via the browser Cache API, and `public/
 
 - GNM v4.0 models (`google/glr-v4`, `google/gnm-expression-mapper-v4`) and bundled sample media are derived from [google/GNM](https://github.com/google/GNM) (Apache 2.0).
 - MediaPipe Face Landmarker (`face_landmarker.task` and `@mediapipe/tasks-vision`) is provided by Google MediaPipe (Apache 2.0).
-- Procedural OpenXR Pixar-style characters (`Bloop`, `Ribbit`, `Mochi`, `Zorp`) are generated via `scripts/generate_pixar_avatars.py`.
+- Procedural stylized OpenXR characters (`Bloop`, `Ribbit`, `Mochi`, `Zorp`) are generated via `scripts/generate_stylized_avatars.py`.
 - This repository is licensed under the license in [LICENSE](./LICENSE).
