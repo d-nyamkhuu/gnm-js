@@ -761,21 +761,25 @@ def build_sculpted_head_with_mouth(
             m[:, IDX[key], 2] = 0.016 * mask
 
         # 6. Upper/Lower lip raiser/depressor/pressor/suck
-        m[:, IDX["UpperLipRaiserL"], 1] = 0.013 * upper_lip_rim * left_mask * nose_protect
-        m[:, IDX["UpperLipRaiserR"], 1] = 0.013 * upper_lip_rim * right_mask * nose_protect
+        snarl_protect = 1.0 - (0.65 * np.exp(-((px / 0.022) ** 2 + ((py - (my + 0.028)) / 0.018) ** 2)) if spec.kind == "cat" else 0.0)
+        m[:, IDX["UpperLipRaiserL"], 1] = 0.020 * upper_lip_rim * left_mask * snarl_protect
+        m[:, IDX["UpperLipRaiserL"], 2] = 0.004 * upper_lip_rim * left_mask * snarl_protect
+        m[:, IDX["UpperLipRaiserR"], 1] = 0.020 * upper_lip_rim * right_mask * snarl_protect
+        m[:, IDX["UpperLipRaiserR"], 2] = 0.004 * upper_lip_rim * right_mask * snarl_protect
         m[:, IDX["LowerLipDepressorL"], 1] = -0.016 * lower_lip_rim * left_mask
         m[:, IDX["LowerLipDepressorR"], 1] = -0.016 * lower_lip_rim * right_mask
 
         m[:, IDX["LipsToward"], 1] = 0.00003 * (lower_lip_rim - upper_lip_rim)
-        m[:, IDX["LipPressorL"], 1] = (0.00003 * (lower_lip_rim - upper_lip_rim)) * left_mask
-        m[:, IDX["LipPressorR"], 1] = (0.00003 * (lower_lip_rim - upper_lip_rim)) * right_mask
-        # Roll pressed lips inward, with separate left/right compression.
+        m[:, IDX["LipPressorL"], 1] = (0.00003 * (lower_lip_rim - upper_lip_rim)) * left_mask - 0.007 * smile_l
+        m[:, IDX["LipPressorR"], 1] = (0.00003 * (lower_lip_rim - upper_lip_rim)) * right_mask - 0.007 * smile_r
+        # Roll pressed lips inward, with separate left/right compression and slight corner tension
+        # so angry/tense pressed lips do not read as a smug smile.
         m[:, IDX["LipsToward"], 2] = 0.004 * lip
-        for side, mask in (("L", left_mask), ("R", right_mask)):
-            m[:, IDX["LipPressor" + side], 2] = -0.004 * lip * mask
-            m[:, IDX["LipTightener" + side], 0] = -0.18 * px * lip * mask
-        m[:, IDX["LipTightenerL"], 2] = -0.005 * mouth_all * left_mask
-        m[:, IDX["LipTightenerR"], 2] = -0.005 * mouth_all * right_mask
+        for side, mask, sm in (("L", left_mask, smile_l), ("R", right_mask, smile_r)):
+            m[:, IDX["LipPressor" + side], 2] = -0.006 * lip * mask
+            m[:, IDX["LipTightener" + side], 0] = -0.22 * px * lip * mask
+            m[:, IDX["LipTightener" + side], 1] = -0.011 * sm
+            m[:, IDX["LipTightener" + side], 2] = -0.006 * mouth_all * mask
 
         m[:, IDX["LipSuckLT"], 2] = -0.010 * upper_lip_rim * left_mask
         m[:, IDX["LipSuckRT"], 2] = -0.010 * upper_lip_rim * right_mask
@@ -785,7 +789,8 @@ def build_sculpted_head_with_mouth(
         m[:, IDX["MouthLeft"], 0] = 0.015 * mouth_all
         m[:, IDX["MouthRight"], 0] = -0.015 * mouth_all
         chin_m = smoothstep(my, my - 0.021, py) * np.exp(-((px / 0.048) ** 2 + ((py - (my - 0.032)) / 0.032) ** 2)) * front
-        m[:, IDX["ChinRaiserB"], 1] = 0.013 * chin_m
+        m[:, IDX["ChinRaiserB"], 1] = 0.016 * chin_m
+        m[:, IDX["ChinRaiserB"], 2] = 0.005 * chin_m
         m[:, IDX["ChinRaiserT"], 1] = 0.007 * lip
 
         cp_l = np.exp(-(((px - spec.head_rx * 0.56) / 0.046) ** 2 + ((py - (my + 0.018)) / 0.044) ** 2)) * front
@@ -809,8 +814,20 @@ def build_sculpted_head_with_mouth(
 
         nw_l = np.exp(-(((px - 0.018) / 0.024) ** 2 + ((py - (my + 0.042)) / 0.022) ** 2)) * front
         nw_r = np.exp(-(((px + 0.018) / 0.024) ** 2 + ((py - (my + 0.042)) / 0.022) ** 2)) * front
-        m[:, IDX["NoseWrinklerL"], 1] = 0.011 * nw_l
-        m[:, IDX["NoseWrinklerR"], 1] = 0.011 * nw_r
+        m[:, IDX["NoseWrinklerL"], 1] = 0.018 * nw_l
+        m[:, IDX["NoseWrinklerL"], 2] = 0.005 * nw_l
+        m[:, IDX["NoseWrinklerR"], 1] = 0.018 * nw_r
+        m[:, IDX["NoseWrinklerR"], 2] = 0.005 * nw_r
+
+        # Subtle glabella/brow-bridge furrow pull when angry
+        glab_l = np.exp(-(((px - spec.eye_x * 0.42) / 0.030) ** 2 + ((py - (spec.eye_y + spec.eye_r * 0.85)) / 0.028) ** 2)) * front * left_mask
+        glab_r = np.exp(-(((px + spec.eye_x * 0.42) / 0.030) ** 2 + ((py - (spec.eye_y + spec.eye_r * 0.85)) / 0.028) ** 2)) * front * right_mask
+        m[:, IDX["BrowLowererL"], 0] = -0.003 * glab_l
+        m[:, IDX["BrowLowererL"], 1] = -0.005 * glab_l
+        m[:, IDX["BrowLowererL"], 2] = 0.003 * glab_l
+        m[:, IDX["BrowLowererR"], 0] = 0.003 * glab_r
+        m[:, IDX["BrowLowererR"], 1] = -0.005 * glab_r
+        m[:, IDX["BrowLowererR"], 2] = 0.003 * glab_r
 
         return m
 
@@ -911,9 +928,13 @@ def build_eyelids(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndarr
             p_rest = eval_lid(rest)
             v_cnt = len(p_rest)
             morph = np.zeros((v_cnt, 68, 3), dtype=np.float32)
+            # Inner corner (toward nose bridge) has -sx * sin(u) > 0:
+            # L (sx=+1): u<0 is inner; R (sx=-1): u>0 is inner.
+            inner_w = np.clip(-sx * np.sin(u) * 0.55 + 0.5, 0.0, 1.0)
             edges = {
                 "EyesClosed": (1 if is_upper else 2) - 20 * np.sin(u) ** 2,
-                "LidTightener": 21 if is_upper else -16,
+                "LidTightener": (28 - 17 * inner_w) if is_upper else (-16 + 4 * np.cos(u)),
+                "BrowLowerer": (rest - (32.0 * inner_w + 4.0)) if is_upper else (rest + 7.0 * (0.35 + 0.65 * inner_w)),
                 "EyesLookUp": rest + (12 if is_upper else 6),
                 "EyesLookDown": rest - (22 if is_upper else 8),
                 "EyesLookLeft": rest + 6 * sign * np.sin(u),
@@ -985,9 +1006,22 @@ def build_eyebrows(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndar
         morph[:, IDX[f"InnerBrowRaiser{side}"], 1] = 0.015 * (w_in ** 0.8)
         morph[:, IDX[f"InnerBrowRaiser{side}"], 0] = -sx * 0.004 * w_in
         morph[:, IDX[f"OuterBrowRaiser{side}"], 1] = 0.016 * (w_out ** 0.8)
-        morph[:, IDX[f"BrowLowerer{side}"], 1] = -(0.012 * w_in + 0.006 * w_out)
-        morph[:, IDX[f"BrowLowerer{side}"], 0] = -sx * 0.007 * w_in
-        morph[:, IDX[f"BrowLowerer{side}"], 2] = 0.004 * w_in
+        # Steep angry V-slant with enough forward Z clearance to stay in front of
+        # every avatar's upper eyelid dome (including Ribbit's bulging frog eyes).
+        drop_in = 0.028 if spec.kind != "frog" else 0.026
+        drop_out = 0.004
+        pull_in = 0.010
+        lid_r = spec.eye_r * 1.145
+        in_x_t = 0.018 + pull_in
+        in_y_t = max(0.0, (ey - spec.eye_y) - drop_in)
+        lid_z_in = math.sqrt(max(0.0, (lid_r * 1.04) ** 2 - in_x_t ** 2 - in_y_t ** 2))
+        z_clear_in = max(0.010, lid_z_in + 0.004 - (ez - spec.eye_z))
+        if spec.kind == "frog":
+            z_clear_in = max(z_clear_in, 0.020)
+        z_clear_out = 0.008 if spec.kind == "frog" else 0.004
+        morph[:, IDX[f"BrowLowerer{side}"], 1] = -(drop_in * w_in + drop_out * w_out)
+        morph[:, IDX[f"BrowLowerer{side}"], 0] = -sx * pull_in * w_in
+        morph[:, IDX[f"BrowLowerer{side}"], 2] = z_clear_in * w_in + z_clear_out * w_out
 
         pos_all.append(pos)
         idx_all.append(idx + v_off)

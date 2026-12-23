@@ -3,6 +3,7 @@
 # dependencies
 /node_modules
 /.venv
+/native/.venv
 __pycache__/
 *.py[cod]
 /.pnp
