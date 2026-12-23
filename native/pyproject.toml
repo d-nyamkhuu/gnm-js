@@ -1,19 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
-name = "gnm-native-tools"
-version = "0.1.0"
-description = "Native TensorRT quantization, benchmarking, and desktop app for Google GNM gmr_head"
+name = "gnm-native"
+version = "0.2.0"
+description = "Headless NVIDIA TensorRT 11.5 Python SDK & desktop studio for Google GNM v4.0 (gmr_head & glr_head_large)"
+readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "numpy>=1.26.0",
     "pillow>=10.4.0",
     "opencv-python>=4.10.0",
-    "onnx>=1.16.0",
-    "onnxruntime>=1.19.0",
-    "huggingface-hub>=0.25.0",
     "cuda-python>=12.0",
+    "tensorrt-cu13>=11.0",
+]
+
+[project.optional-dependencies]
+app = [
     "PySide6-Essentials>=6.8",
     "moderngl>=5.11",
 ]
+build = [
+    "onnx>=1.16.0",
+    "onnxruntime>=1.19.0",
+    "huggingface-hub>=0.25.0",
+    "ai-edge-litert>=2.0.0",
+]
+all = [
+    "gnm-native[app,build]",
+]
 
-[tool.uv]
-package = false
+[tool.setuptools]
+packages = ["gnm_native", "app"]

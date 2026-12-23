@@ -4,6 +4,7 @@
 /node_modules
 /.venv
 /native/.venv
+*.egg-info/
 __pycache__/
 *.py[cod]
 /.pnp
@@ -48,6 +49,10 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local agent skills
+.agents/skills/
+/skills/
 
 # cache
 .cache

@@ -18,6 +18,10 @@ def default_cache_root() -> Path:
     return Path.home() / ".cache" / "gnm-native-cache"
 
 
+def default_mapper_path() -> Path:
+    return default_cache_root() / "openxr_mapper" / "model.tflite"
+
+
 def check_cuda(res, ctx: str) -> None:
     err = res[0] if isinstance(res, tuple) else res
     if err != cudart.cudaError_t.cudaSuccess:

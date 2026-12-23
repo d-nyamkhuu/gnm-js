@@ -21,11 +21,7 @@ from .face_roi import FaceRoiTracker
 from .openxr_mapper import OpenXRExpressionMapper, OpenXRSignalPostprocessor
 from .trt_glr import GlrTrtEngine
 from .trt_gmr import GmrTrtEngine
-from .trt_runtime import default_cache_root
-
-
-def default_mapper_path() -> Path:
-    return default_cache_root() / "openxr_mapper" / "model.tflite"
+from .trt_runtime import default_cache_root, default_mapper_path
 
 
 def _is_glr_engine(engine_path: Path) -> bool:
