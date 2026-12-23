@@ -47,6 +47,7 @@
   },
   "scripts": {
     "dev": "vite --host",
+    "test:avatars": "node scripts/test_avatars.mjs",
     "build": "tsc --noEmit && vite build",
     "build:lib": "vite build --config vite.lib.config.ts && tsc -p tsconfig.lib.json",
     "prepack": "npm run build:lib",

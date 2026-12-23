@@ -11,7 +11,7 @@
 
 ## Meet the OpenXR Cast
 
-GNM-JS ships with **4 original procedural stylized 3D OpenXR characters** (`scripts/generate_stylized_avatars.py`, ~1.7 MB each with glTF 2.0 sparse morph compression), plus drag-and-drop upload for any custom Khronos OpenXR `.glb` avatar:
+GNM-JS ships with **4 original procedural stylized 3D OpenXR characters** (`scripts/generate_stylized_avatars.py`, ~2.4 MB each with glTF 2.0 sparse morph compression), plus drag-and-drop upload for any custom Khronos OpenXR `.glb` avatar:
 
 ![Stylized OpenXR Cast: Bloop, Ribbit, Mochi, and Zorp](docs/images/stylized_cast_showcase.png)
 
@@ -22,7 +22,11 @@ GNM-JS ships with **4 original procedural stylized 3D OpenXR characters** (`scri
 | **Mochi** | `public/avatars/avatar3.glb` | Ginger dumpling cat · tufted ears, whiskers, tiny kitty fangs, emerald eyes, red collar & gold bell |
 | **Zorp** | `public/avatars/avatar4.glb` | Lavender space alien · glowing cyan antennae, pointed ears, electric-blue eyes, retro spacesuit |
 
-Every character implements all **68 `XR_ANDROID_face_tracking` blendshapes** (`BrowLowererL` … `TongueDown`), an enclosed dark 3D oral cavity, concentric 3D eyelids, glossy 512×512 procedural fibrous iris textures, and the 5-joint hierarchical skeleton (`cn_neckBase_jnt` → `cn_neckMid_jnt` → `cn_head_jnt` → `lf_eye_jnt` / `rt_eye_jnt`).
+Every character implements all **68 `XR_ANDROID_face_tracking` blendshapes** (`BrowLowererL` … `TongueDown`), an enclosed dark 3D oral cavity, articulated 3D eyelids, glossy 512×512 gradient iris textures, and the 5-joint hierarchical skeleton (`cn_neckBase_jnt` → `cn_neckMid_jnt` → `cn_head_jnt` → `lf_eye_jnt` / `rt_eye_jnt`).
+
+The studio and library use the same `OpenXRAvatarDriver`. On these four rigs the eight gaze targets move the eyelids while the eye joints turn the pupils. When the eye vectors are zero, the driver derives rotation from the gaze weights. Blinks take precedence over squints, and lip contact reduces mouth opening during speech. These adjustments leave the tracker output unchanged.
+
+Run `npm run test:avatars` to check the exported GLBs against the GNM channel order and exercise each expression in both mirror modes.
 
 ---
 

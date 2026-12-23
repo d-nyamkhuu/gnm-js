@@ -761,8 +761,23 @@ export class GnmLandmarkFitter {
         if (!solveSpdCholesky(A, b, x, dim)) continue;
 
         for (let k = 0; k < dim; k++) {
-          const updated = this.activeExp[start + k] + x[k];
+          const prior = this.activeExp[start + k];
+          const updated = prior + x[k];
           this.activeExp[start + k] = updated < -4.5 ? -4.5 : updated > 4.5 ? 4.5 : updated;
+          // The lower-face basis also moves all 66 tongue landmarks. Update
+          // their residuals before solving the tongue block in this sweep,
+          // so jaw motion isn't fitted a second time as tongue motion.
+          if (block.name === 'lower_face_region') {
+            const delta = this.activeExp[start + k] - prior;
+            const offset = (start + k) * lmStride;
+            const tongue = this.model.meta.landmarkGroups.tongue;
+            for (let t = 0; t < tongue.length; t++) {
+              const v = tongue[t] * 3;
+              this.shapedVerts[v] += delta * basis[offset + v];
+              this.shapedVerts[v + 1] += delta * basis[offset + v + 1];
+              this.shapedVerts[v + 2] += delta * basis[offset + v + 2];
+            }
+          }
         }
       }
 

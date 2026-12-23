@@ -1,4 +1,4 @@
-import { OPENXR_EXPRESSION_NAMES, OpenXRIdx } from '../gnm/openxrPostprocess';
+import { OPENXR_EXPRESSION_NAMES, OpenXRIdx, applyEyeLookConverter } from '../gnm/openxrPostprocess';
 
 export interface ManualRigState {
   weights: Float32Array;
@@ -137,6 +137,10 @@ export class OpenXRRigControls {
       input.addEventListener('input', () => {
         const v = Number(input.value);
         this.state.weights[i] = v;
+        // Individual gaze channels supersede the paired eye controls.
+        if (i >= OpenXRIdx.EYES_LOOK_DOWN_L && i <= OpenXRIdx.EYES_LOOK_UP_R) {
+          this.clearEyeRotation();
+        }
         val.textContent = v.toFixed(2);
         this.onManualEdit(this.state);
       });
@@ -161,7 +165,7 @@ export class OpenXRRigControls {
       }
     });
 
-    const onPoseInput = () => {
+    const onPoseInput = (event: Event) => {
       const deg2rad = Math.PI / 180;
       const hy = Number(this.headYawInput.value);
       const hp = Number(this.headPitchInput.value);
@@ -179,6 +183,11 @@ export class OpenXRRigControls {
       this.state.headRotVec[1] = hy * deg2rad;
       this.state.headRotVec[2] = hr * deg2rad;
 
+      if (event.target !== this.eyeYawInput && event.target !== this.eyePitchInput) {
+        this.onManualEdit(this.state);
+        return;
+      }
+
       this.state.leftEyeRotVec[0] = ep * deg2rad;
       this.state.leftEyeRotVec[1] = ey * deg2rad;
       this.state.leftEyeRotVec[2] = 0;
@@ -186,16 +195,12 @@ export class OpenXRRigControls {
       this.state.rightEyeRotVec[1] = ey * deg2rad;
       this.state.rightEyeRotVec[2] = 0;
 
-      // Sync OpenXR EyesLook* channels for completeness
-      this.state.weights[OpenXRIdx.EYES_LOOK_UP_L] = Math.max(0, -ep / 16);
-      this.state.weights[OpenXRIdx.EYES_LOOK_UP_R] = Math.max(0, -ep / 16);
-      this.state.weights[OpenXRIdx.EYES_LOOK_DOWN_L] = Math.max(0, ep / 16);
-      this.state.weights[OpenXRIdx.EYES_LOOK_DOWN_R] = Math.max(0, ep / 16);
-      this.state.weights[OpenXRIdx.EYES_LOOK_LEFT_L] = Math.max(0, ey / 28);
-      this.state.weights[OpenXRIdx.EYES_LOOK_LEFT_R] = Math.max(0, ey / 28);
-      this.state.weights[OpenXRIdx.EYES_LOOK_RIGHT_L] = Math.max(0, -ey / 28);
-      this.state.weights[OpenXRIdx.EYES_LOOK_RIGHT_R] = Math.max(0, -ey / 28);
-
+      // Use the same angular ranges as GNM without changing manual blinks.
+      const gaze = new Float32Array(68);
+      applyEyeLookConverter(gaze, this.state.leftEyeRotVec, this.state.rightEyeRotVec);
+      const start = OpenXRIdx.EYES_LOOK_DOWN_L;
+      this.state.weights.set(gaze.subarray(start, OpenXRIdx.EYES_LOOK_UP_R + 1), start);
+      this.syncSlidersFromWeights(this.state.weights);
       this.onManualEdit(this.state);
     };
 
@@ -221,7 +226,15 @@ export class OpenXRRigControls {
     });
   }
 
+  private clearEyeRotation(): void {
+    this.state.leftEyeRotVec.fill(0);
+    this.state.rightEyeRotVec.fill(0);
+    this.eyeYawInput.value = this.eyePitchInput.value = '0';
+    this.eyeYawVal.textContent = this.eyePitchVal.textContent = '0°';
+  }
+
   applyPreset(presetName: string): void {
+    this.clearEyeRotation();
     const preset = PRESETS[presetName] ?? {};
     this.state.weights.fill(0);
     for (const [name, val] of Object.entries(preset)) {
@@ -237,19 +250,14 @@ export class OpenXRRigControls {
   resetAll(): void {
     this.state.weights.fill(0);
     this.state.headRotVec.fill(0);
-    this.state.leftEyeRotVec.fill(0);
-    this.state.rightEyeRotVec.fill(0);
+    this.clearEyeRotation();
 
     this.headYawInput.value = '0';
     this.headPitchInput.value = '0';
     this.headRollInput.value = '0';
-    this.eyeYawInput.value = '0';
-    this.eyePitchInput.value = '0';
     this.headYawVal.textContent = '0°';
     this.headPitchVal.textContent = '0°';
     this.headRollVal.textContent = '0°';
-    this.eyeYawVal.textContent = '0°';
-    this.eyePitchVal.textContent = '0°';
 
     this.syncSlidersFromWeights(this.state.weights);
     this.onManualEdit(this.state);

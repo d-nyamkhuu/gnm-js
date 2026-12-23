@@ -1,3 +1,4 @@
+import { OPENXR_EXPRESSION_NAMES } from './openxrPostprocess';
 import { float16ToFloat32 } from './math3d';
 
 interface SectionSpec {
@@ -103,6 +104,16 @@ export async function loadGnmLandmarkModel(
   }
 
   const meta = (await metaResp.json()) as GnmLandmarkBundleJson;
+  // The mapper produces positional weights. Refuse an incompatible landmark
+  // bundle before it silently routes them to the wrong expressions.
+  if (
+    meta.openxrNames?.length !== OPENXR_EXPRESSION_NAMES.length ||
+    OPENXR_EXPRESSION_NAMES.some(
+      (name, i) => name.toLowerCase() !== meta.openxrNames[i]?.replaceAll('_', '').toLowerCase()
+    )
+  ) {
+    throw new Error('GNM landmark bundle has an incompatible OpenXR expression order');
+  }
   const binBuf = await binResp.arrayBuffer();
 
   const templateVertices = decodeSection(binBuf, meta.sections.templateVertices);

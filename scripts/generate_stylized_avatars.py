@@ -7,10 +7,10 @@ format with full Khronos `XR_ANDROID_face_tracking` compatibility:
   - 5 hierarchical rig joints: `cn_neckBase_jnt`, `cn_neckMid_jnt`, `cn_head_jnt`,
     `lf_eye_jnt`, `rt_eye_jnt`
   - All 68 canonical OpenXR morph targets (`BrowLowererL` .. `TongueDown`) in exact order
-    using glTF 2.0 sparse accessors (~1.5 MB per character)
+    using glTF 2.0 sparse accessors (~2.5 MB per character)
   - Enclosed dark 3D mouth cavity with upper/lower cartoon teeth and articulated 3D tongue
   - Smooth concentric 3D upper & lower eyelids that close cleanly over glossy eyeballs
-  - Embedded 512x512 stylized cartoon fibrous iris PNG textures
+  - Embedded 512x512 stylized cartoon gradient iris PNG textures
 
 Characters:
   1. avatar1.glb — Bloop  (Goofy Mint-Teal Monster Buddy with horns & hoodie)
@@ -312,55 +312,33 @@ def make_eyeball_texture(
     w, h = 512, 512
     u = np.linspace(0.0, 2.0 * math.pi, w, endpoint=False)[None, :]
     v = np.linspace(0.0, math.pi, h)[:, None]
-    r = v
-    iris_r = 0.52
-    pupil_r = 0.24 * pupil_scale
-
-    sclera = np.ones((h, w, 3), dtype=np.float32) * np.array([0.97, 0.96, 0.94], dtype=np.float32)
-    back_shade = 1.0 - 0.14 * smoothstep(0.65, 2.0, r)
-    sclera *= back_shade[:, :, None]
-
-    fibers = (
-        0.50
-        + 0.22 * np.sin(u * 29.0 + 1.3 * np.sin(r * 16.0))
-        + 0.16 * np.sin(u * 53.0 - 0.7)
-        + 0.12 * np.cos(u * 83.0 + r * 20.0)
-    )
-    fibers = np.clip(fibers, 0.0, 1.0)
-
-    c_iris = np.array(iris_rgb, dtype=np.float32)[None, None, :]
-    c_ring = np.array(ring_rgb, dtype=np.float32)[None, None, :]
-
-    t_inner = 1.0 - smoothstep(pupil_r * 0.95, iris_r * 0.78, r)
-    t_limbal = smoothstep(iris_r * 0.74, iris_r * 0.99, r)
-    iris_col = c_iris * (0.72 + 0.50 * fibers[:, :, None])
-    iris_col = iris_col * (1.0 - 0.55 * t_inner[:, :, None]) + c_ring * (0.55 * t_inner[:, :, None])
-    caustic = np.clip(np.sin(u), 0.0, 1.0) * smoothstep(pupil_r, iris_r * 0.85, r) * (1.0 - t_limbal)
-    iris_col += np.array([0.24, 0.22, 0.16], dtype=np.float32) * caustic[:, :, None]
-    iris_col *= 1.0 - 0.65 * t_limbal[:, :, None]
-
-    iris_mask = 1.0 - smoothstep(iris_r - 0.025, iris_r + 0.015, r)
-    img = sclera * (1.0 - iris_mask[:, :, None]) + iris_col * iris_mask[:, :, None]
-
-    px = np.sin(r) * np.cos(u)
-    py = np.sin(r) * np.sin(u)
-    if cat_slit:
-        pr = np.sqrt((px / 0.72) ** 2 + (py / 1.08) ** 2)
-        pupil_mask = 1.0 - smoothstep(pupil_r - 0.02, pupil_r + 0.012, pr)
-    else:
-        pupil_mask = 1.0 - smoothstep(pupil_r - 0.02, pupil_r + 0.012, r)
-    img *= 1.0 - 0.97 * pupil_mask[:, :, None]
-
-    d1 = np.sqrt((px - 0.14) ** 2 + (py - 0.16) ** 2)
-    d2 = np.sqrt((px + 0.15) ** 2 + (py + 0.14) ** 2)
-    hl1 = 1.0 - smoothstep(0.055, 0.088, d1)
-    hl2 = 0.65 * (1.0 - smoothstep(0.025, 0.048, d2))
-    hl = np.clip(hl1 + hl2, 0.0, 1.0)
-    img = img * (1.0 - hl[:, :, None]) + np.array([1.0, 1.0, 1.0], dtype=np.float32) * hl[:, :, None]
+    # Polar UVs run from the front pole to the back of the globe. Paint
+    # in projected coordinates so the catchlights stay circular.
+    x, y = np.sin(v) * np.cos(u), np.sin(v) * np.sin(u)
+    iris_r = 0.84
+    pupil = pupil_scale * (0.57 if cat_slit else 0.55)
+    sclera = np.array([1.0, 0.985, 0.97]) * (1 - 0.15 * smoothstep(0.75, 1.65, v))[:, :, None]
+    rim = np.array([0.105, 0.065, 0.15])
+    iris = np.array(iris_rgb) * (0.68 - 0.34 * y[:, :, None])
+    glow = smoothstep(0.15, -0.75, y) * np.exp(-((v - 0.68) / 0.12) ** 2)
+    iris += np.array(ring_rgb) * (0.39 * glow[:, :, None])
+    iris += (0.038 * np.sin(36 * u + np.sin(7 * v)) * glow)[:, :, None]
+    edge = smoothstep(iris_r - 0.13, iris_r - 0.04, v)[:, :, None]
+    iris = iris * (1 - edge) + rim * edge
+    pr = np.hypot(x / 0.82, y / 1.04) if cat_slit else v
+    core = (1 - smoothstep(pupil - 0.02, pupil + 0.01, pr))[:, :, None]
+    ink = np.array([0.065, 0.041, 0.11]) + np.array([0.12, 0.075, 0.15]) * smoothstep(0, -0.6, y)[:, :, None]
+    iris = iris * (1 - core) + ink * core
+    for cx, cy, radius, strength in [(-0.21, 0.30, 0.162, 1), (0.20, 0.12, 0.075, 0.98),
+                                      (0.31, -0.42, 0.055, 0.83)]:
+        dot = strength * (1 - smoothstep(radius - 0.012, radius + 0.012, np.hypot(x - cx, y - cy)))
+        iris = iris * (1 - dot[:, :, None]) + dot[:, :, None]
+    mask = smoothstep(iris_r + 0.012, iris_r - 0.012, v)[:, :, None]
+    img = sclera * (1 - mask) + iris * mask
 
     arr = (np.clip(img, 0.0, 1.0) * 255.0).astype(np.uint8)
     buf = io.BytesIO()
-    Image.fromarray(arr, mode="RGB").save(buf, format="PNG", optimize=True)
+    Image.fromarray(arr).save(buf, format="PNG", optimize=True)
     return buf.getvalue()
 
 
@@ -403,12 +381,12 @@ CHARACTERS: List[CharacterSpec] = [
         head_ry=0.124,
         head_rz=0.112,
         pear_factor=0.22,
-        eye_x=0.045,
-        eye_y=0.028,
-        eye_z=0.095,
-        eye_r=0.031,
+        eye_x=0.048,
+        eye_y=0.018,
+        eye_z=0.083,
+        eye_r=0.035,
         mouth_y=-0.044,
-        mouth_half_w=0.050,
+        mouth_half_w=0.039,
         skin_rgb=(0.30, 0.80, 0.72),
         belly_rgb=(0.56, 0.91, 0.84),
         blush_rgb=(0.95, 0.56, 0.58),
@@ -430,12 +408,12 @@ CHARACTERS: List[CharacterSpec] = [
         head_rz=0.112,
         pear_factor=0.26,
         eye_x=0.056,
-        eye_y=0.064,
-        eye_z=0.072,
-        eye_r=0.036,
+        eye_y=0.056,
+        eye_z=0.074,
+        eye_r=0.039,
         mouth_y=-0.022,
-        mouth_half_w=0.068,
-        skin_rgb=(0.44, 0.82, 0.30),
+        mouth_half_w=0.055,
+        skin_rgb=(0.51, 0.84, 0.31),
         belly_rgb=(0.92, 0.95, 0.64),
         blush_rgb=(0.96, 0.55, 0.56),
         lip_rgb=(0.30, 0.64, 0.22),
@@ -455,11 +433,11 @@ CHARACTERS: List[CharacterSpec] = [
         head_rz=0.112,
         pear_factor=0.22,
         eye_x=0.047,
-        eye_y=0.022,
-        eye_z=0.092,
-        eye_r=0.033,
+        eye_y=0.019,
+        eye_z=0.082,
+        eye_r=0.035,
         mouth_y=-0.044,
-        mouth_half_w=0.044,
+        mouth_half_w=0.032,
         skin_rgb=(0.95, 0.60, 0.26),
         belly_rgb=(0.99, 0.94, 0.84),
         blush_rgb=(0.98, 0.56, 0.54),
@@ -480,14 +458,14 @@ CHARACTERS: List[CharacterSpec] = [
         head_rx=0.112,
         head_ry=0.128,
         head_rz=0.108,
-        pear_factor=-0.16,
-        eye_x=0.045,
-        eye_y=0.026,
-        eye_z=0.091,
-        eye_r=0.034,
+        pear_factor=-0.06,
+        eye_x=0.048,
+        eye_y=0.015,
+        eye_z=0.081,
+        eye_r=0.038,
         mouth_y=-0.048,
-        mouth_half_w=0.046,
-        skin_rgb=(0.62, 0.46, 0.94),
+        mouth_half_w=0.035,
+        skin_rgb=(0.69, 0.52, 0.97),
         belly_rgb=(0.82, 0.74, 0.99),
         blush_rgb=(0.96, 0.52, 0.78),
         lip_rgb=(0.44, 0.28, 0.72),
@@ -502,7 +480,8 @@ CHARACTERS: List[CharacterSpec] = [
 
 
 class PrimitiveBuilder:
-    def __init__(self, material_idx: int):
+    def __init__(self, material_idx: int, morph_normals: bool = False):
+        self.morph_normals = morph_normals
         self.material_idx = material_idx
         self.pos_parts: List[np.ndarray] = []
         self.col_parts: List[np.ndarray] = []
@@ -551,16 +530,18 @@ def build_sculpted_head_with_mouth(
     reveals the neck or background slits!
     """
     n_lat = 64
-    n_lon = 88
+    n_lon = 112
 
     mouth_lat = math.acos(max(-0.92, min(0.92, spec.mouth_y / spec.head_ry)))
-    lats_top = np.linspace(0.02, mouth_lat, n_lat // 2 + 1)
-    lats_bot = np.linspace(mouth_lat, math.pi - 0.02, n_lat // 2 + 1)
+    lats_top = np.linspace(0.0, mouth_lat, n_lat // 2 + 1)
+    lats_bot = np.linspace(mouth_lat, math.pi, n_lat // 2 + 1)
     split_row = len(lats_top) - 1
     lats = np.concatenate([lats_top, lats_bot])
     n_rows = len(lats)
 
+    # Concentrate longitudes on the snout for smoother small mouths.
     lons = np.linspace(-math.pi, math.pi, n_lon + 1)
+    lons -= 0.36 * np.sin(lons)
     phi, theta = np.meshgrid(lats, lons, indexing="ij")
 
     sp = np.sin(phi)
@@ -586,20 +567,20 @@ def build_sculpted_head_with_mouth(
     if spec.kind == "cat":
         muz_l = np.exp(-(((x - 0.020) / 0.023) ** 2 + ((y - (spec.mouth_y + 0.022)) / 0.017) ** 2)) * front_mask
         muz_r = np.exp(-(((x + 0.020) / 0.023) ** 2 + ((y - (spec.mouth_y + 0.022)) / 0.017) ** 2)) * front_mask
-        z += 0.017 * (muz_l + muz_r)
+        z += 0.010 * (muz_l + muz_r)
     elif spec.kind == "monster":
         nose = np.exp(-((x / 0.027) ** 2 + ((y + 0.004) / 0.019) ** 2)) * front_mask
-        z += 0.017 * nose
+        z += 0.006 * nose
         y -= 0.004 * nose
     elif spec.kind == "frog":
         for sx in (-1.0, 1.0):
             d_turret = np.sqrt((x - sx * spec.eye_x) ** 2 + (y - spec.eye_y) ** 2 + (z - (spec.eye_z - 0.012)) ** 2)
             turret = np.exp(-((d_turret / (spec.eye_r * 1.48)) ** 2))
-            y += 0.026 * turret
-            z += 0.012 * turret
+            y += 0.032 * turret
+            z += 0.008 * turret
     elif spec.kind == "alien":
         nose = np.exp(-((x / 0.015) ** 2 + ((y - 0.002) / 0.016) ** 2)) * front_mask
-        z += 0.011 * nose
+        z += 0.005 * nose
 
     # 3. Eye socket recesses so eyeballs + thick 3D eyelids sit cleanly proud
     eye_occ = np.zeros_like(x)
@@ -608,25 +589,30 @@ def build_sculpted_head_with_mouth(
         ey = spec.eye_y
         d_eye = np.sqrt((x - ex) ** 2 + (y - ey) ** 2)
         sock = np.exp(-((d_eye / (spec.eye_r * 1.08)) ** 2)) * smoothstep(0.10, 0.52, ct)
-        z -= (0.022 if spec.kind != "frog" else 0.014) * sock
+        z -= (0.016 if spec.kind != "frog" else 0.012) * sock
         eye_occ = np.maximum(eye_occ, sock)
 
     # 4. Smooth stylized mouth slit + soft lip cushions
-    mouth_ang = math.asin(min(0.86, spec.mouth_half_w / max(0.05, spec.head_rx)))
-    in_mouth_lon = np.abs(theta) <= mouth_ang
+    # Snap both mouth corners to shared vertices. Blend back into the
+    # cheeks beyond the ends of the slit instead of stepping at the seam.
+    angle = math.asin(spec.mouth_half_w / spec.head_rx)
+    mouth_ang = lons[np.argmin(np.abs(lons - angle))]
+    in_mouth_lon = np.abs(theta) <= mouth_ang + 1e-8
     t_lon = np.clip(np.abs(theta) / mouth_ang, 0.0, 1.0)
     mouth_env = (np.cos(t_lon * math.pi * 0.5) ** 1.15) * in_mouth_lon.astype(np.float64)
 
-    smile_curve = 0.006 * (t_lon ** 2) * in_mouth_lon
+    smile_curve = 0.006 * t_lon ** 2 * np.exp(-(np.maximum(0, np.abs(theta) - mouth_ang) / 0.25) ** 2)
+    if spec.kind == "cat":
+        smile_curve += 0.005 * np.exp(-(theta / 0.09) ** 2)
     row_idx = np.arange(n_rows)[:, None]
     dist_to_slit = np.minimum(np.abs(row_idx - split_row), np.abs(row_idx - (split_row + 1)))
 
     y += smile_curve * np.exp(-((dist_to_slit / 4.0) ** 2))
     lip_puff = np.exp(-(((dist_to_slit - 1.2) / 1.6) ** 2)) * mouth_env
-    z += 0.007 * lip_puff
+    z += 0.0012 * lip_puff
     is_upper_half = row_idx <= split_row
-    # Keep mouth gently closed at neutral (just 1.5mm soft smile line)
-    y += np.where(is_upper_half, 0.0015, -0.0015) * (dist_to_slit == 0) * mouth_env
+    # The vertex tint carries the resting smile. Keep the lips nearly touching.
+    y += np.where(is_upper_half, 0.00003, -0.00003) * (dist_to_slit == 0) * mouth_env
 
     # Vertex colors (sRGB)
     base = np.array(spec.skin_rgb, dtype=np.float32)[None, None, :]
@@ -640,23 +626,22 @@ def build_sculpted_head_with_mouth(
     if spec.kind == "cat":
         cat_muz = np.exp(-((x / 0.058) ** 2 + ((y - (spec.mouth_y + 0.012)) / 0.048) ** 2)) * front_mask
         belly_w = np.clip(belly_w * 0.85 + cat_muz * 0.96, 0.0, 1.0)
-        for sy_off in (0.068, 0.084, 0.098):
-            stripe = np.exp(-((x / 0.022) ** 2 + ((y - sy_off) / 0.0055) ** 2)) * front_mask
-            col = col * (1.0 - 0.32 * stripe[:, :, None]) + np.array([0.62, 0.28, 0.06], dtype=np.float32) * (0.32 * stripe[:, :, None])
-    elif spec.kind == "monster":
-        for fx, fy in ((0.052, 0.062), (-0.058, 0.058), (0.070, 0.045), (-0.042, 0.078)):
-            spot = np.exp(-(((x - fx) / 0.011) ** 2 + ((y - fy) / 0.010) ** 2)) * front_mask
-            col = col * (1.0 - 0.32 * spot[:, :, None]) + np.array([0.16, 0.56, 0.54], dtype=np.float32) * (0.32 * spot[:, :, None])
+        # Three curved tabby stripes taper towards the brows.
+        for offset in (-1, 0, 1):
+            stripe_x = offset * (0.023 + 0.28 * (y - 0.075))
+            stripe = np.exp(-((x - stripe_x) / 0.008) ** 2) * smoothstep(0.068 + 0.009 * abs(offset), 0.091, y)
+            col += (np.array([0.72, 0.31, 0.09]) - col) * stripe[:, :, None]
 
-    col = col * (1.0 - 0.68 * belly_w[:, :, None]) + belly * (0.68 * belly_w[:, :, None])
+    col += (belly - col) * (0.9 * belly_w[:, :, None])
+    cheek_y = spec.eye_y - spec.eye_r - (0.012 if spec.kind != "cat" else 0.009)
+    bx = np.abs(x) - spec.eye_x * 1.36
+    by = y - cheek_y
+    flush = np.exp(-((bx / 0.025) ** 2 + (by / 0.013) ** 2)) * smoothstep(0.1, 0.6, ct)
+    col += (blush - col) * (0.86 * flush[:, :, None])
 
-    blush_l = np.exp(-(((x - spec.eye_x * 1.18) / 0.028) ** 2 + ((y - (spec.eye_y - 0.042)) / 0.020) ** 2)) * front_mask
-    blush_r = np.exp(-(((x + spec.eye_x * 1.18) / 0.028) ** 2 + ((y - (spec.eye_y - 0.042)) / 0.020) ** 2)) * front_mask
-    blush_w = np.clip((blush_l + blush_r) * 0.48, 0.0, 0.60)
-    col = col * (1.0 - blush_w[:, :, None]) + blush * blush_w[:, :, None]
-
-    lip_tint = np.clip(lip_puff * 0.58, 0.0, 0.65)
-    col = col * (1.0 - lip_tint[:, :, None]) + lip_c * lip_tint[:, :, None]
+    col += (lip_c - col) * (0.16 * lip_puff[:, :, None])
+    line = (dist_to_slit == 0) * smoothstep(mouth_ang + 0.025, mouth_ang - 0.025, np.abs(theta))
+    col += (np.array([0.23, 0.095, 0.15]) - col) * line[:, :, None]
 
     # Very gentle AO (keep Mochi's cream chin bright and clean!)
     chin_ao_strength = 0.04 if spec.kind == "cat" else 0.08
@@ -664,7 +649,7 @@ def build_sculpted_head_with_mouth(
     col = np.clip(col * ao[:, :, None], 0.0, 1.0)
 
     stride = n_lon + 1
-    mouth_cols = [c for c in range(n_lon + 1) if abs(lons[c]) <= mouth_ang]
+    mouth_cols = [c for c in range(n_lon + 1) if abs(lons[c]) <= mouth_ang + 1e-8]
     c_start, c_end = mouth_cols[0], mouth_cols[-1]
 
     tris: List[List[int]] = []
@@ -699,32 +684,29 @@ def build_sculpted_head_with_mouth(
         t_all = t_all[:, [0, 2, 1]]
         idx_arr = t_all.reshape(-1)
 
-    # Helper to compute exact facial morphs for any vertex array with `is_lower` mask
-    def compute_face_morphs(pos_v: np.ndarray, is_lower_v: np.ndarray, is_cavity: bool = False) -> np.ndarray:
+    # The cavity inherits the exact deltas along the opening.
+    def compute_face_morphs(pos_v: np.ndarray, is_lower_v: np.ndarray) -> np.ndarray:
         v_cnt = len(pos_v)
         m = np.zeros((v_cnt, 68, 3), dtype=np.float32)
         px = pos_v[:, 0]
         py = pos_v[:, 1]
         pz = pos_v[:, 2]
-        front = np.ones(v_cnt, dtype=np.float64) if is_cavity else smoothstep(-0.01, 0.045, pz)
+        front = smoothstep(-0.01, 0.045, pz)
         is_upper_v = 1.0 - is_lower_v
 
         mw = spec.mouth_half_w
         my = spec.mouth_y
-        left_mask = smoothstep(-0.008, 0.020, px)
-        right_mask = smoothstep(-0.008, 0.020, -px)
+        left_mask = smoothstep(-0.018, 0.018, px)
+        right_mask = smoothstep(-0.018, 0.018, -px)
 
-        jaw_zone = (
-            is_lower_v
-            * smoothstep(my + 0.012, my - 0.012, py - 0.014 * (1.0 - np.clip(np.abs(px) / (mw * 1.4), 0.0, 1.0)))
-            * (np.ones(v_cnt) if is_cavity else smoothstep(-0.04, 0.03, pz))
-        )
-        lower_lip_rim = is_lower_v * np.exp(-(((py - my) / 0.022) ** 2)) * np.exp(-((px / (mw * 1.15)) ** 2)) * front
-        upper_lip_rim = is_upper_v * np.exp(-(((py - my) / 0.022) ** 2)) * np.exp(-((px / (mw * 1.15)) ** 2)) * front
-        jaw_w = np.clip(np.maximum(jaw_zone * 0.92, lower_lip_rim), 0.0, 1.0)
-        corner_l = np.exp(-(((px - mw * 0.92) / 0.026) ** 2 + ((py - my) / 0.024) ** 2)) * front
-        corner_r = np.exp(-(((px + mw * 0.92) / 0.026) ** 2 + ((py - my) / 0.024) ** 2)) * front
-        jaw_w = jaw_w * (1.0 - 0.55 * np.clip(corner_l + corner_r, 0.0, 1.0))
+        # The jaw hinge influences the chin and both sides of the seam.
+        # Only the lip opening is discontinuous, tapering to zero at the ends.
+        hinge = smoothstep(my + 0.014, my - 0.047, py) * smoothstep(-0.055, 0.050, pz)
+        aperture = np.maximum(0, 1 - (px / mw) ** 2) ** 0.75
+        lip = np.exp(-((py - my) / 0.022) ** 2) * aperture * front
+        lower_lip_rim = is_lower_v * lip
+        upper_lip_rim = is_upper_v * lip
+        jaw_w = 0.66 * hinge + is_lower_v * aperture * front * (1 - hinge)
 
         # 1. JawDrop, JawSideways, JawThrust
         m[:, IDX["JawDrop"], 1] = -0.042 * jaw_w
@@ -735,34 +717,34 @@ def build_sculpted_head_with_mouth(
 
         # Gently clear lower lip down when TongueOut is active so lower lip NEVER slices tongue!
         tongue_clear = lower_lip_rim * np.exp(-((px / (mw * 0.72)) ** 2))
-        m[:, IDX["TongueOut"], 1] = -0.016 * tongue_clear
+        m[:, IDX["TongueOut"], 1] = -0.009 * tongue_clear
         m[:, IDX["TongueOut"], 2] = -0.004 * tongue_clear
 
         # 2. Smile (LipCornerPuller) — protect center snout/nose on Mochi cat!
         nose_protect = 1.0 - (0.85 * np.exp(-((px / 0.024) ** 2 + ((py - (my + 0.026)) / 0.020) ** 2)) if spec.kind == "cat" else 0.0)
-        smile_l = np.exp(-(((px - mw * 0.88) / 0.040) ** 2 + ((py - my) / 0.032) ** 2)) * front * left_mask * nose_protect
-        smile_r = np.exp(-(((px + mw * 0.88) / 0.040) ** 2 + ((py - my) / 0.032) ** 2)) * front * right_mask * nose_protect
-        m[:, IDX["LipCornerPullerL"], 0] = 0.016 * smile_l
-        m[:, IDX["LipCornerPullerL"], 1] = 0.018 * smile_l
+        smile_l = np.exp(-(((px - mw * 0.88) / 0.029) ** 2 + ((py - my) / 0.034) ** 2)) * front * left_mask * nose_protect
+        smile_r = np.exp(-(((px + mw * 0.88) / 0.029) ** 2 + ((py - my) / 0.034) ** 2)) * front * right_mask * nose_protect
+        m[:, IDX["LipCornerPullerL"], 0] = 0.012 * smile_l
+        m[:, IDX["LipCornerPullerL"], 1] = 0.015 * smile_l
         m[:, IDX["LipCornerPullerL"], 2] = -0.004 * smile_l
-        m[:, IDX["LipCornerPullerR"], 0] = -0.016 * smile_r
-        m[:, IDX["LipCornerPullerR"], 1] = 0.018 * smile_r
+        m[:, IDX["LipCornerPullerR"], 0] = -0.012 * smile_r
+        m[:, IDX["LipCornerPullerR"], 1] = 0.015 * smile_r
         m[:, IDX["LipCornerPullerR"], 2] = -0.004 * smile_r
 
         # 3. Frown (LipCornerDepressor)
-        m[:, IDX["LipCornerDepressorL"], 1] = -0.018 * smile_l
-        m[:, IDX["LipCornerDepressorR"], 1] = -0.018 * smile_r
+        m[:, IDX["LipCornerDepressorL"], 1] = -0.015 * smile_l
+        m[:, IDX["LipCornerDepressorR"], 1] = -0.015 * smile_r
 
         # 4. Dimpler & LipStretcher
         m[:, IDX["DimplerL"], 0] = 0.010 * smile_l
         m[:, IDX["DimplerL"], 2] = -0.008 * smile_l
         m[:, IDX["DimplerR"], 0] = -0.010 * smile_r
         m[:, IDX["DimplerR"], 2] = -0.008 * smile_r
-        m[:, IDX["LipStretcherL"], 0] = 0.016 * smile_l
-        m[:, IDX["LipStretcherR"], 0] = -0.016 * smile_r
+        m[:, IDX["LipStretcherL"], 0] = 0.012 * smile_l
+        m[:, IDX["LipStretcherR"], 0] = -0.012 * smile_r
 
         # 5. Pucker & Funneler
-        mouth_all = np.clip(upper_lip_rim + lower_lip_rim, 0.0, 1.0)
+        mouth_all = np.exp(-((py - my) / 0.025) ** 2 - (px / (mw * 1.32)) ** 4) * front
         m[:, IDX["LipPuckerL"], 0] = -0.35 * px * mouth_all * left_mask
         m[:, IDX["LipPuckerL"], 2] = 0.020 * mouth_all * left_mask
         m[:, IDX["LipPuckerR"], 0] = -0.35 * px * mouth_all * right_mask
@@ -784,9 +766,14 @@ def build_sculpted_head_with_mouth(
         m[:, IDX["LowerLipDepressorL"], 1] = -0.016 * lower_lip_rim * left_mask
         m[:, IDX["LowerLipDepressorR"], 1] = -0.016 * lower_lip_rim * right_mask
 
-        m[:, IDX["LipsToward"], 1] = 0.010 * lower_lip_rim - 0.007 * upper_lip_rim
-        m[:, IDX["LipPressorL"], 1] = (0.007 * lower_lip_rim - 0.005 * upper_lip_rim) * left_mask
-        m[:, IDX["LipPressorR"], 1] = (0.007 * lower_lip_rim - 0.005 * upper_lip_rim) * right_mask
+        m[:, IDX["LipsToward"], 1] = 0.00003 * (lower_lip_rim - upper_lip_rim)
+        m[:, IDX["LipPressorL"], 1] = (0.00003 * (lower_lip_rim - upper_lip_rim)) * left_mask
+        m[:, IDX["LipPressorR"], 1] = (0.00003 * (lower_lip_rim - upper_lip_rim)) * right_mask
+        # Roll pressed lips inward, with separate left/right compression.
+        m[:, IDX["LipsToward"], 2] = 0.004 * lip
+        for side, mask in (("L", left_mask), ("R", right_mask)):
+            m[:, IDX["LipPressor" + side], 2] = -0.004 * lip * mask
+            m[:, IDX["LipTightener" + side], 0] = -0.18 * px * lip * mask
         m[:, IDX["LipTightenerL"], 2] = -0.005 * mouth_all * left_mask
         m[:, IDX["LipTightenerR"], 2] = -0.005 * mouth_all * right_mask
 
@@ -797,40 +784,44 @@ def build_sculpted_head_with_mouth(
 
         m[:, IDX["MouthLeft"], 0] = 0.015 * mouth_all
         m[:, IDX["MouthRight"], 0] = -0.015 * mouth_all
-        chin_m = is_lower_v * np.exp(-((px / 0.048) ** 2 + ((py - (my - 0.032)) / 0.032) ** 2)) * front
+        chin_m = smoothstep(my, my - 0.021, py) * np.exp(-((px / 0.048) ** 2 + ((py - (my - 0.032)) / 0.032) ** 2)) * front
         m[:, IDX["ChinRaiserB"], 1] = 0.013 * chin_m
-        m[:, IDX["ChinRaiserT"], 1] = 0.011 * lower_lip_rim
+        m[:, IDX["ChinRaiserT"], 1] = 0.007 * lip
 
-        if not is_cavity:
-            cp_l = np.exp(-(((px - spec.head_rx * 0.56) / 0.046) ** 2 + ((py - (my + 0.018)) / 0.044) ** 2)) * front
-            cp_r = np.exp(-(((px + spec.head_rx * 0.56) / 0.046) ** 2 + ((py - (my + 0.018)) / 0.044) ** 2)) * front
-            m[:, IDX["CheekPuffL"], 0] = 0.022 * cp_l
-            m[:, IDX["CheekPuffL"], 2] = 0.018 * cp_l
-            m[:, IDX["CheekPuffR"], 0] = -0.022 * cp_r
-            m[:, IDX["CheekPuffR"], 2] = 0.018 * cp_r
+        cp_l = np.exp(-(((px - spec.head_rx * 0.56) / 0.046) ** 2 + ((py - (my + 0.018)) / 0.044) ** 2)) * front
+        cp_r = np.exp(-(((px + spec.head_rx * 0.56) / 0.046) ** 2 + ((py - (my + 0.018)) / 0.044) ** 2)) * front
+        m[:, IDX["CheekPuffL"], 0] = 0.022 * cp_l
+        m[:, IDX["CheekPuffL"], 2] = 0.018 * cp_l
+        m[:, IDX["CheekPuffR"], 0] = -0.022 * cp_r
+        m[:, IDX["CheekPuffR"], 2] = 0.018 * cp_r
 
-            m[:, IDX["CheekSuckL"], 0] = -0.015 * cp_l
-            m[:, IDX["CheekSuckL"], 2] = -0.011 * cp_l
-            m[:, IDX["CheekSuckR"], 0] = 0.015 * cp_r
-            m[:, IDX["CheekSuckR"], 2] = -0.011 * cp_r
+        m[:, IDX["CheekSuckL"], 0] = -0.015 * cp_l
+        m[:, IDX["CheekSuckL"], 2] = -0.011 * cp_l
+        m[:, IDX["CheekSuckR"], 0] = 0.015 * cp_r
+        m[:, IDX["CheekSuckR"], 2] = -0.011 * cp_r
 
-            cr_l = np.exp(-(((px - spec.eye_x * 1.08) / 0.042) ** 2 + ((py - (spec.eye_y - 0.040)) / 0.032) ** 2)) * front
-            cr_r = np.exp(-(((px + spec.eye_x * 1.08) / 0.042) ** 2 + ((py - (spec.eye_y - 0.040)) / 0.032) ** 2)) * front
-            m[:, IDX["CheekRaiserL"], 1] = 0.012 * cr_l
-            m[:, IDX["CheekRaiserL"], 2] = 0.007 * cr_l
-            m[:, IDX["CheekRaiserR"], 1] = 0.012 * cr_r
-            m[:, IDX["CheekRaiserR"], 2] = 0.007 * cr_r
+        cr_l = np.exp(-(((px - spec.eye_x * 1.08) / 0.042) ** 2 + ((py - (spec.eye_y - 0.040)) / 0.032) ** 2)) * front
+        cr_r = np.exp(-(((px + spec.eye_x * 1.08) / 0.042) ** 2 + ((py - (spec.eye_y - 0.040)) / 0.032) ** 2)) * front
+        m[:, IDX["CheekRaiserL"], 1] = 0.012 * cr_l
+        m[:, IDX["CheekRaiserL"], 2] = 0.007 * cr_l
+        m[:, IDX["CheekRaiserR"], 1] = 0.012 * cr_r
+        m[:, IDX["CheekRaiserR"], 2] = 0.007 * cr_r
 
-            nw_l = np.exp(-(((px - 0.018) / 0.024) ** 2 + ((py - (my + 0.042)) / 0.022) ** 2)) * front
-            nw_r = np.exp(-(((px + 0.018) / 0.024) ** 2 + ((py - (my + 0.042)) / 0.022) ** 2)) * front
-            m[:, IDX["NoseWrinklerL"], 1] = 0.011 * nw_l
-            m[:, IDX["NoseWrinklerR"], 1] = 0.011 * nw_r
+        nw_l = np.exp(-(((px - 0.018) / 0.024) ** 2 + ((py - (my + 0.042)) / 0.022) ** 2)) * front
+        nw_r = np.exp(-(((px + 0.018) / 0.024) ** 2 + ((py - (my + 0.042)) / 0.022) ** 2)) * front
+        m[:, IDX["NoseWrinklerL"], 1] = 0.011 * nw_l
+        m[:, IDX["NoseWrinklerR"], 1] = 0.011 * nw_r
 
         return m
 
     outer_rows = np.repeat(np.arange(n_rows), n_lon + 1)
     outer_is_lower = (outer_rows > split_row).astype(np.float64)
-    outer_morphs = compute_face_morphs(outer_pos, outer_is_lower, is_cavity=False)
+    outer_morphs = compute_face_morphs(outer_pos, outer_is_lower)
+
+    # The two latitude rows coincide outside the lips. Match their
+    # deformation too, including the two commissures of the oral cavity.
+    for a, b in weld_pairs:
+        outer_morphs[a] = outer_morphs[b] = 0.5 * (outer_morphs[a] + outer_morphs[b])
 
     # === BUILD ENCLOSED DOUBLE-SIDED DARK INNER MOUTH CAVITY (ZERO NECK/CORNER GAPS!) ===
     upper_ring_idx = [split_row * stride + c for c in range(c_start, c_end + 1)]
@@ -839,12 +830,6 @@ def build_sculpted_head_with_mouth(
     n_ring = len(boundary_idx)
     ring0 = outer_pos[boundary_idx]
     ring0_morph = outer_morphs[boundary_idx]  # Exact matching boundary motion -> ZERO corner slits!
-
-    n_up = len(upper_ring_idx)
-    ring_is_lower = np.zeros(n_ring, dtype=np.float64)
-    ring_is_lower[n_up:] = 1.0
-    ring_is_lower[0] = 0.5
-    ring_is_lower[n_up - 1] = 0.5
 
     cav_pos_list = [ring0]
     cav_col_list = [np.tile(np.array([0.24, 0.06, 0.09], dtype=np.float32), (n_ring, 1))]
@@ -891,95 +876,71 @@ def build_sculpted_head_with_mouth(
 
 
 def build_eyelids(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Builds thick, double-sided sculpted 3D upper & lower eyelid shells around BOTH eyeballs!
-    - Sits cleanly proud of the eyeball (`eye_r + 0.0038`) with an extruded front rim.
-    - Sweeps all the way down over 100% of the eyeball on `EyesClosedL/R` (full crisp Wink/Blink!).
+    """Sweep each lid on meridians parallel to the YZ plane.
+    Corresponding upper and lower vertices keep the same X as they close.
+    Leave radial clearance for the straight chord of a half blink.
     """
     pos_all, idx_all, col_all, morph_all = [], [], [], []
     v_off = 0
-
-    base_lid_col = np.array(spec.skin_rgb, dtype=np.float32) * 0.96
-    lash_col = np.array(spec.brow_rgb, dtype=np.float32) * 0.55 + base_lid_col * 0.45
-
+    n_u, n_v = 40, 14
+    u = np.linspace(-1.57, 1.57, n_u + 1)[:, None]
+    t = np.linspace(0, 1, n_v - 1)[None, :]
+    skin = np.array(spec.skin_rgb)
+    lash = np.array(spec.brow_rgb) * 0.32 + np.array([0.05, 0.03, 0.055])
     for side, sx in (("L", 1.0), ("R", -1.0)):
-        cx = sx * spec.eye_x
-        cy = spec.eye_y
-        cz = spec.eye_z
-        r_shell = spec.eye_r + 0.0038
-
+        cx, cy, cz = sx * spec.eye_x, spec.eye_y, spec.eye_z
         for is_upper in (True, False):
-            n_u = 30
-            n_v = 14
-            us = np.linspace(-math.pi * 0.52, math.pi * 0.52, n_u + 1)
+            radius = spec.eye_r * (1.145 if is_upper else 1.087)
+            sign = 1 if is_upper else -1
 
-            def eval_lid(edge_deg: float, z_clear: float = 0.0) -> np.ndarray:
-                edge = math.radians(edge_deg)
-                if is_upper:
-                    v_arr = np.linspace(math.radians(96.0), edge, n_v + 1)
-                else:
-                    v_arr = np.linspace(math.radians(-92.0), edge, n_v + 1)
-                uu, vv = np.meshgrid(us, v_arr, indexing="ij")
-                rim_t = np.linspace(0.0, 1.0, n_v + 1)[None, :]
-                corner_t = (np.abs(uu) / (math.pi * 0.52)) ** 2.2
-                vv_c = vv * (1.0 - 0.35 * corner_t * (rim_t ** 1.4))
-                # Gentle spherical curvature (no sharp outward ledge that bends normals downward!)
-                r_loc = r_shell + 0.0008 * (rim_t ** 2)
-                lx = r_loc * np.cos(vv_c) * np.sin(uu)
-                ly = r_loc * np.sin(vv_c)
-                lz = r_loc * np.cos(vv_c) * np.cos(uu) + z_clear * (rim_t ** 1.2)
-                return np.stack([cx + lx, cy + ly, cz + lz], axis=-1).reshape(-1, 3)
+            def eval_lid(edge: float | np.ndarray) -> np.ndarray:
+                angle = np.deg2rad(sign * 107 * (1 - t) + edge * t)
+                arc = radius * np.cos(u)
+                x = np.broadcast_to(cx + spec.eye_r * 1.06 * np.sin(u), (n_u + 1, n_v - 1))
+                y = cy + arc * np.sin(angle)
+                z = cz + arc * (np.cos(angle) + (0.023 if is_upper else 0) * t ** 3)
+                shell = np.stack([x, y, z], axis=-1)
+                # Return the rim into the globe to close the gap at oblique angles.
+                center = np.array([cx, cy, cz])
+                inset = center + (shell[:, -1:] - center) * 0.86
+                roll = shell[:, -1:].copy()
+                roll[:, :, 1] -= sign * 0.0016 * np.cos(u)
+                return np.concatenate([shell, roll, inset], axis=1).reshape(-1, 3)
 
-            if is_upper:
-                p_rest = eval_lid(46.0)
-                p_closed = eval_lid(-16.0, z_clear=0.0055)
-                p_wide = eval_lid(68.0, z_clear=0.001)
-                p_squint = eval_lid(22.0, z_clear=0.003)
-                p_up = eval_lid(56.0, z_clear=0.001)
-                p_dn = eval_lid(20.0, z_clear=0.003)
-            else:
-                p_rest = eval_lid(-48.0)
-                p_closed = eval_lid(-12.0, z_clear=0.0045)
-                p_squint = eval_lid(-20.0, z_clear=0.0035)
-
+            rest = 54 if is_upper else -54
+            p_rest = eval_lid(rest)
             v_cnt = len(p_rest)
             morph = np.zeros((v_cnt, 68, 3), dtype=np.float32)
-            morph[:, IDX[f"EyesClosed{side}"]] = (p_closed - p_rest).astype(np.float32)
-
+            edges = {
+                "EyesClosed": (1 if is_upper else 2) - 20 * np.sin(u) ** 2,
+                "LidTightener": 21 if is_upper else -16,
+                "EyesLookUp": rest + (12 if is_upper else 6),
+                "EyesLookDown": rest - (22 if is_upper else 8),
+                "EyesLookLeft": rest + 6 * sign * np.sin(u),
+                "EyesLookRight": rest - 6 * sign * np.sin(u),
+            }
             if is_upper:
-                morph[:, IDX[f"UpperLidRaiser{side}"]] = (p_wide - p_rest).astype(np.float32)
-                morph[:, IDX[f"LidTightener{side}"]] = (p_squint - p_rest).astype(np.float32)
-                morph[:, IDX[f"EyesLookUp{side}"]] = (p_up - p_rest).astype(np.float32)
-                morph[:, IDX[f"EyesLookDown{side}"]] = (p_dn - p_rest).astype(np.float32)
-            else:
-                morph[:, IDX[f"LidTightener{side}"]] = (p_squint - p_rest).astype(np.float32)
-                morph[:, IDX[f"CheekRaiser{side}"]] = ((p_squint - p_rest) * 0.65).astype(np.float32)
+                edges["UpperLidRaiser"] = 69
+            for name, edge in edges.items():
+                morph[:, IDX[name + side]] = eval_lid(edge) - p_rest
 
-            # Subtle upper-lash accent ONLY on upper lid; keep lower lid bright smooth skin tone!
-            if is_upper:
-                rim_w = np.tile((np.linspace(0.0, 1.0, n_v + 1)[None, :] ** 14), (n_u + 1, 1)).reshape(-1)
-                col = base_lid_col[None, :] * (1.0 - 0.38 * rim_w[:, None]) + lash_col[None, :] * (0.38 * rim_w[:, None])
-            else:
-                col = np.tile(base_lid_col[None, :], (v_cnt, 1))
+            rim = np.broadcast_to(np.append(t ** 6, [1, 1]), (n_u + 1, n_v + 1)).reshape(-1, 1)
+            # Taper the liner into the corners instead of leaving square ends.
+            rim = rim * np.repeat(np.cos(u) ** 0.5, n_v + 1).reshape(-1, 1)
+            col = skin + ((lash if is_upper else skin * 0.94) - skin) * rim
 
             stride = n_v + 1
             tris = []
-            center_pt = np.array([cx, cy, cz], dtype=np.float64)
+            # Consistent winding through the return strip. Its normals are
+            # perpendicular to the radius, so a radial sign test is unstable.
             for iu in range(n_u):
                 for iv in range(n_v):
                     a = iu * stride + iv
-                    b = (iu + 1) * stride + iv
-                    c = a + 1
-                    d = b + 1
-                    for tri in ([a, c, b], [b, c, d]):
-                        p0, p1, p2 = p_rest[tri[0]], p_rest[tri[1]], p_rest[tri[2]]
-                        fn = np.cross(p1 - p0, p2 - p0)
-                        out = (p0 + p1 + p2) / 3.0 - center_pt
-                        if np.dot(fn, out) < 0:
-                            tris.append([tri[0], tri[2], tri[1]])
-                        else:
-                            tris.append(tri)
+                    b = a + stride
+                    tris.extend([[a, a + 1, b], [b, a + 1, b + 1]])
             idx = np.array(tris, dtype=np.uint32)
+            if not is_upper:
+                idx = idx[:, [0, 2, 1]]
 
             pos_all.append(p_rest.astype(np.float32))
             idx_all.append(idx.reshape(-1) + v_off)
@@ -1001,30 +962,30 @@ def build_eyebrows(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndar
     brow_col = np.array(spec.brow_rgb, dtype=np.float32)
 
     for side, sx in (("L", 1.0), ("R", -1.0)):
-        t = np.linspace(0.0, 1.0, 14)
+        t = np.linspace(0.0, 1.0, 22)
         ex = spec.eye_x
-        ey = spec.eye_y + spec.eye_r + (0.015 if spec.kind != "frog" else 0.010)
-        ez = spec.eye_z + spec.eye_r * 0.44
+        ey = spec.eye_y + spec.eye_r + (0.012 if spec.kind != "frog" else 0.008)
+        ez = spec.eye_z + spec.eye_r * 0.32
 
-        xs = sx * (ex - 0.025 + t * 0.054)
-        ys = ey + 0.008 * np.sin(t * math.pi) - 0.003 * t
+        xs = sx * (ex - 0.018 + t * 0.036)
+        ys = ey + 0.005 * np.sin(t * math.pi) - 0.002 * t
         zs = ez - 0.014 * ((t - 0.35) ** 2)
         centers = np.stack([xs, ys, zs], axis=-1)
-        radii = (0.0075 if spec.kind == "monster" else 0.0056) * (0.55 + 0.55 * np.sin(t * math.pi) ** 0.6)
+        radii = (0.0055 if spec.kind == "monster" else 0.0042) * np.sin(t * math.pi).clip(0.001) ** 0.42
 
         pos, idx = make_tube(centers, radii, n_seg=14, cap_start=True, cap_end=True)
         v_cnt = len(pos)
         morph = np.zeros((v_cnt, 68, 3), dtype=np.float32)
 
         lx = np.abs(pos[:, 0])
-        u = np.clip((lx - (ex - 0.025)) / 0.054, 0.0, 1.0)
+        u = np.clip((lx - (ex - 0.018)) / 0.036, 0.0, 1.0)
         w_in = 1.0 - u
         w_out = u
 
-        morph[:, IDX[f"InnerBrowRaiser{side}"], 1] = 0.020 * (w_in ** 0.8)
+        morph[:, IDX[f"InnerBrowRaiser{side}"], 1] = 0.015 * (w_in ** 0.8)
         morph[:, IDX[f"InnerBrowRaiser{side}"], 0] = -sx * 0.004 * w_in
-        morph[:, IDX[f"OuterBrowRaiser{side}"], 1] = 0.022 * (w_out ** 0.8)
-        morph[:, IDX[f"BrowLowerer{side}"], 1] = -(0.018 * w_in + 0.009 * w_out)
+        morph[:, IDX[f"OuterBrowRaiser{side}"], 1] = 0.016 * (w_out ** 0.8)
+        morph[:, IDX[f"BrowLowerer{side}"], 1] = -(0.012 * w_in + 0.006 * w_out)
         morph[:, IDX[f"BrowLowerer{side}"], 0] = -sx * 0.007 * w_in
         morph[:, IDX[f"BrowLowerer{side}"], 2] = 0.004 * w_in
 
@@ -1052,7 +1013,10 @@ def build_teeth(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndarray
 
     def add_tooth(cx: float, cy: float, cz: float, rx: float, ry: float, rz: float, is_lower: bool) -> None:
         nonlocal v_off
-        p, _, idx = make_sphere(10, 14, radius=(rx, ry, rz), center=(cx, cy, cz))
+        p, _, idx = make_sphere(12, 16, radius=(rx, ry, rz), center=(cx, cy, cz))
+        if spec.buck_teeth:
+            unit = (p - [cx, cy, cz]) / [rx, ry, rz]
+            p = [cx, cy, cz] + [rx, ry, rz] * np.sign(unit) * np.abs(unit) ** 0.6
         v_cnt = len(p)
         morph = np.zeros((v_cnt, 68, 3), dtype=np.float32)
         if is_lower:
@@ -1069,12 +1033,8 @@ def build_teeth(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndarray
         v_off += v_cnt
 
     if spec.buck_teeth:
-        add_tooth(0.0095, my + 0.0025, mouth_z - 0.004, 0.0085, 0.0110, 0.0058, False)
-        add_tooth(-0.0095, my + 0.0025, mouth_z - 0.004, 0.0085, 0.0110, 0.0058, False)
-        add_tooth(0.025, my + 0.005, mouth_z - 0.010, 0.0068, 0.0072, 0.0052, False)
-        add_tooth(-0.025, my + 0.005, mouth_z - 0.010, 0.0068, 0.0072, 0.0052, False)
-        for tx in (-0.018, -0.006, 0.006, 0.018):
-            add_tooth(tx, my - 0.008, mouth_z - 0.013 - abs(tx) * 0.25, 0.0055, 0.0062, 0.0048, True)
+        for sx in (-1.0, 1.0):
+            add_tooth(sx * 0.007, my + 0.003, mouth_z, 0.0068, 0.011, 0.005, False)
     elif spec.cat_fangs:
         # Tiny upper incisors + crisp pointed kitty fangs!
         for tx in (-0.0055, 0.0055):
@@ -1094,12 +1054,8 @@ def build_teeth(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndarray
         for tx in (-0.010, 0.0, 0.010):
             add_tooth(tx, my - 0.009, mouth_z - 0.013, 0.0046, 0.0050, 0.0042, True)
     else:
-        xs_up = np.linspace(-0.022, 0.022, 6)
-        for tx in xs_up:
-            add_tooth(float(tx), my + 0.005, mouth_z - 0.009 - abs(float(tx)) * 0.30, 0.0052, 0.0062, 0.0046, False)
-        xs_dn = np.linspace(-0.017, 0.017, 5)
-        for tx in xs_dn:
-            add_tooth(float(tx), my - 0.0085, mouth_z - 0.014 - abs(float(tx)) * 0.30, 0.0048, 0.0052, 0.0042, True)
+        # A single rounded upper arch reads cleanly at phone sizes.
+        add_tooth(0, my + 0.006, mouth_z - 0.006, spec.mouth_half_w * 0.58, 0.010, 0.007, False)
 
     return (
         np.concatenate(pos_all, axis=0),
@@ -1131,14 +1087,14 @@ def build_tongue(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndarra
     if spec.kind == "frog":
         # Slide out AND stretch tip forward + arch cleanly over lower lip
         morph[:, IDX["TongueOut"], 2] = 0.052 + 0.056 * u
-        morph[:, IDX["TongueOut"], 1] = 0.004 - 0.014 * (u ** 2.2)
+        morph[:, IDX["TongueOut"], 1] = 0.005 - 0.023 * (u ** 2.2)
     else:
         # Glide cleanly above the lowered lower lip, then droop playfully at the tip!
         morph[:, IDX["TongueOut"], 2] = 0.044 + 0.034 * u
         morph[:, IDX["TongueOut"], 1] = 0.003 - 0.009 * (u ** 2.0)
 
-    # Stay nicely resting inside lower jaw on JawDrop without poking out
-    morph[:, IDX["JawDrop"], 1] = -0.014 * (0.45 + 0.55 * u)
+    # Keep the tongue at the floor of the cavity on wide vowels.
+    morph[:, IDX["JawDrop"], 1] = -0.020 * (0.45 + 0.55 * u)
 
     tip = u ** 1.3
     morph[:, IDX["TongueLeft"], 0] = 0.026 * tip
@@ -1165,15 +1121,31 @@ def build_accents(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndarr
 
     metal_prop: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
 
+    # Thin oval markings follow the curvature of the forehead. Use geometry
+    # for crisp edges at close range, without increasing the head resolution.
+    if spec.kind in ("monster", "alien"):
+        if spec.kind == "monster":
+            spots = [(0.013, 0.092, 0.009), (-0.009, 0.085, 0.006), (0.007, 0.075, 0.004)]
+            color = (0.19, 0.70, 0.65)
+        else:
+            spots = [(0, 0.085, 0.008), (0.019, 0.079, 0.004), (-0.019, 0.079, 0.004)]
+            color = (0.77, 0.98, 1)
+        for fx, fy, radius in spots:
+            p, _, idx = make_sphere(10, 24, (radius, radius, 0.0016), (fx, fy, 0))
+            ny = p[:, 1] / spec.head_ry
+            nx = p[:, 0] / (spec.head_rx * (1 - spec.pear_factor * ny * 0.40))
+            p[:, 2] += spec.head_rz * np.sqrt(1 - nx ** 2 - ny ** 2) - 0.0007
+            push(p, idx, color)
+
     if spec.kind == "monster":
         for sx in (-1.0, 1.0):
-            t = np.linspace(0.0, 1.0, 16)
-            hx = sx * (0.056 + 0.026 * np.sin(t * math.pi * 0.72) - 0.008 * t * t)
-            hy = 0.102 + 0.058 * t - 0.012 * t * t
+            t = np.linspace(0.0, 1.0, 26)
+            hx = sx * (0.053 + 0.024 * np.sin(t * math.pi * 0.72) - 0.008 * t * t)
+            hy = 0.098 + 0.058 * t - 0.010 * t * t
             hz = 0.008 + 0.018 * np.sin(t * math.pi * 0.6)
-            radii = 0.020 * (1.0 - 0.85 * (t ** 1.1)) + 0.0025
+            radii = 0.021 * np.sqrt(1.001 - t ** 1.28)
             p, idx = make_tube(np.stack([hx, hy, hz], axis=-1), radii, n_seg=20)
-            stripe = 0.88 + 0.12 * np.sin(p[:, 1] * 220.0)
+            stripe = 0.88 + 0.095 * np.sin(p[:, 1] * 320.0)
             c = np.stack([0.96 * stripe, 0.90 * stripe, 0.74 * stripe], axis=-1)
             push(p, idx, c)
 
@@ -1186,7 +1158,7 @@ def build_accents(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndarr
         for off_x, lean_x, h_top in ((-0.012, -0.016, 0.155), (0.0, 0.006, 0.164), (0.014, 0.022, 0.152)):
             t = np.linspace(0.0, 1.0, 10)
             pts = np.stack([off_x + lean_x * t * t, 0.114 + (h_top - 0.114) * t, 0.018 + 0.012 * np.sin(t * math.pi)], axis=-1)
-            rad = 0.011 * (1.0 - 0.78 * t) + 0.002
+            rad = 0.014 * (1.001 - t) ** 0.5
             p, idx = make_tube(pts, rad, n_seg=12)
             push(p, idx, (0.14, 0.56, 0.52))
 
@@ -1200,7 +1172,7 @@ def build_accents(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndarr
         # Lift crown slightly so left eyebrow never touches crown rim!
         tilt = math.radians(-14.0)
         ct, st = math.cos(tilt), math.sin(tilt)
-        c_cx, c_cy, c_cz = 0.008, 0.111, 0.004
+        c_cx, c_cy, c_cz = 0.008, 0.104, 0.004
 
         def xf_crown(pts: np.ndarray) -> np.ndarray:
             rx = pts[:, 0] * ct - pts[:, 1] * st + c_cx
@@ -1254,30 +1226,30 @@ def build_accents(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndarr
             ex = sx * (0.058 + 0.042 * t)
             ey = 0.068 + 0.080 * t
             ez = -0.006 + 0.008 * t
-            rad = 0.036 * (1.0 - 0.86 * (t ** 1.12)) + 0.004
+            rad = 0.039 * (1.001 - t) ** 0.66
             p, idx = make_tube(np.stack([ex, ey, ez], axis=-1), rad, n_seg=26)
             p[:, 2] = (p[:, 2] - ez[0]) * 0.62 + ez[0]
             push(p, idx, (0.94, 0.58, 0.24))
 
-            rad_in = 0.021 * (1.0 - 0.86 * (t ** 1.12)) + 0.0022
-            p2, idx2 = make_tube(np.stack([ex * 0.99, ey - 0.002, ez + 0.012], axis=-1), rad_in, n_seg=22)
+            rad_in = 0.024 * (1.001 - t) ** 0.66
+            p2, idx2 = make_tube(np.stack([ex * 0.99, ey - 0.012, ez + 0.015], axis=-1), rad_in, n_seg=22)
             p2[:, 2] = (p2[:, 2] - (ez[0] + 0.012)) * 0.44 + (ez[0] + 0.012)
             push(p2, idx2, (0.98, 0.64, 0.70))
 
         # Cute pink triangle button nose placed proudly forward so smiling NEVER buries it!
-        p_n, _, idx_n = make_sphere(14, 18, radius=(0.014, 0.010, 0.012), center=(0.0, -0.013, 0.123))
-        bot = np.clip((-0.013 - p_n[:, 1]) / 0.010, 0.0, 1.0)
+        p_n, _, idx_n = make_sphere(14, 18, radius=(0.011, 0.007, 0.009), center=(0.0, -0.017, 0.118))
+        bot = np.clip((-0.017 - p_n[:, 1]) / 0.007, 0.0, 1.0)
         p_n[:, 0] *= 1.0 - 0.48 * bot
-        push(p_n, idx_n, (0.98, 0.46, 0.55))
+        push(p_n, idx_n, (0.85, 0.32, 0.41))
 
         # Crisp proud cartoon whiskers starting clearly outside the muzzle (zero cheek clipping!)
         for sx in (-1.0, 1.0):
-            for wy, slope in ((-0.019, 0.14), (-0.026, 0.0), (-0.033, -0.14)):
+            for wy, slope in ((-0.030, 0.11), (-0.038, 0.0), (-0.046, -0.15)):
                 t = np.linspace(0.0, 1.0, 8)
-                wx = sx * (0.048 + 0.062 * t)
+                wx = sx * (0.043 + 0.066 * t)
                 wy_pts = wy + slope * 0.048 * t - 0.005 * t * t
                 wz = 0.110 - 0.010 * t
-                p, idx = make_tube(np.stack([wx, wy_pts, wz], axis=-1), np.full(len(t), 0.0020), n_seg=10)
+                p, idx = make_tube(np.stack([wx, wy_pts, wz], axis=-1), np.full(len(t), 0.0014) * (1 - 0.78 * t), n_seg=10)
                 push(p, idx, (0.34, 0.22, 0.15))
 
     elif spec.kind == "alien":
@@ -1286,12 +1258,12 @@ def build_accents(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndarr
         for sx in (-1.0, 1.0):
             t = np.linspace(0.0, 1.0, 16)
             ax = sx * (0.040 + 0.038 * t + 0.010 * np.sin(t * math.pi))
-            ay = 0.114 + 0.072 * t - 0.010 * (t ** 2)
+            ay = 0.110 + 0.068 * t - 0.010 * (t ** 2)
             az = 0.002 + 0.016 * np.sin(t * math.pi * 0.8)
             p, idx = make_tube(np.stack([ax, ay, az], axis=-1), 0.0065 * (1.0 - 0.35 * t), n_seg=14)
             push(p, idx, (0.50, 0.34, 0.84))
 
-            p_b, _, idx_b = make_sphere(14, 18, radius=(0.017, 0.017, 0.017), center=(float(ax[-1]), float(ay[-1]), float(az[-1])))
+            p_b, _, idx_b = make_sphere(14, 18, radius=(0.019, 0.019, 0.019), center=(float(ax[-1]), float(ay[-1]), float(az[-1])))
             m_pos.append(p_b)
             m_idx.append(idx_b + mv)
             m_col.append(np.tile(np.array([0.28, 0.96, 1.0], dtype=np.float32), (len(p_b), 1)))
@@ -1302,7 +1274,7 @@ def build_accents(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndarr
             ex = sx * (0.100 + 0.040 * t)
             ey = 0.010 + 0.022 * t
             ez = -0.008 - 0.010 * t
-            p, idx = make_tube(np.stack([ex, ey, ez], axis=-1), 0.016 * (1.0 - 0.60 * t) + 0.004, n_seg=16)
+            p, idx = make_tube(np.stack([ex, ey, ez], axis=-1), 0.021 * (1.001 - t) ** 0.62, n_seg=16)
             push(p, idx, (0.56, 0.40, 0.88))
 
         metal_prop = (
@@ -1316,15 +1288,29 @@ def build_accents(spec: CharacterSpec) -> Tuple[np.ndarray, np.ndarray, np.ndarr
     col = np.concatenate(col_all, axis=0)
     morph = np.zeros((len(pos), 68, 3), dtype=np.float32)
 
-    if spec.kind in ("monster", "cat", "alien"):
-        morph[:, IDX["OuterBrowRaiserL"], 1] = 0.006 * smoothstep(0.02, 0.09, pos[:, 0]) * smoothstep(0.04, 0.12, pos[:, 1])
-        morph[:, IDX["OuterBrowRaiserR"], 1] = 0.006 * smoothstep(0.02, 0.09, -pos[:, 0]) * smoothstep(0.04, 0.12, pos[:, 1])
+    if spec.kind in ("frog", "cat"):
+        # Carry the nostrils and nose button with the muzzle.
+        on_nose = (pos[:, 2] > 0.10) & (np.abs(pos[:, 0]) < 0.03)
+        for side, sx in (("L", 1), ("R", -1)):
+            weight = smoothstep(-0.015, 0.015, sx * pos[:, 0]) * on_nose
+            morph[:, IDX["NoseWrinkler" + side], 1] = 0.008 * weight
+            morph[:, IDX["NoseWrinkler" + side], 2] = 0.003 * weight
+
+    if spec.kind == "cat":
+        # The whiskers follow the cheek pads as they puff or lift.
+        for side, sx in (("L", 1), ("R", -1)):
+            whisker = (pos[:, 1] < -0.025) & (sx * pos[:, 0] > 0.035)
+            morph[whisker, IDX["CheekRaiser" + side], 1] = 0.008
+            morph[whisker, IDX["CheekPuff" + side], 0] = sx * 0.014
+            morph[whisker, IDX["CheekPuff" + side], 2] = 0.016
 
     return pos, idx, col, morph, metal_prop
 
 
 def build_torso_and_neck(spec: CharacterSpec) -> Tuple[Tuple[np.ndarray, np.ndarray, np.ndarray], Tuple[np.ndarray, np.ndarray, np.ndarray]]:
     p_body, _, i_body = make_sphere(22, 32, radius=(0.165, 0.115, 0.105), center=(0.0, 1.24, -0.008))
+    # Join the two ends of each ring to remove the shading seam.
+    i_body[i_body % 33 == 32] -= 32
     c_body = np.tile(np.array(spec.collar_rgb, dtype=np.float32), (len(p_body), 1))
 
     # Seamless closed torus collar (zero crease artifact!)
@@ -1336,6 +1322,13 @@ def build_torso_and_neck(spec: CharacterSpec) -> Tuple[Tuple[np.ndarray, np.ndar
     t_col = [c_body, c_col]
     tv = len(p_body) + len(p_col)
 
+    def detail(p, idx, color):
+        nonlocal tv
+        t_pos.append(p)
+        t_idx.append(idx + tv)
+        t_col.append(np.tile(color, (len(p), 1)))
+        tv += len(p)
+
     if spec.kind == "cat":
         # Golden jingle bell hanging cleanly on Mochi's red collar!
         p_bell, _, i_bell = make_sphere(14, 18, radius=(0.020, 0.020, 0.020), center=(0.0, 1.320, 0.082))
@@ -1343,6 +1336,16 @@ def build_torso_and_neck(spec: CharacterSpec) -> Tuple[Tuple[np.ndarray, np.ndar
         t_idx.append(i_bell + tv)
         t_col.append(np.tile(np.array([0.99, 0.82, 0.18], dtype=np.float32), (len(p_bell), 1)))
         tv += len(p_bell)
+        detail(*make_torus(0.0195, 0.0018, (0, 1.321, 0.082)), (1, 0.69, 0.13))
+        p, _, idx = make_sphere(10, 12, (0.003, 0.003, 0.001), (0, 1.315, 0.101))
+        detail(p, idx, (0.41, 0.18, 0.05))
+    elif spec.kind == "frog":
+        for sx in (-1, 1):
+            p, _, idx = make_sphere(14, 22, (0.027, 0.019, 0.013), (sx * 0.026, 1.32, 0.083))
+            p[:, 1] += (sx * p[:, 0] - 0.026) * 0.12
+            detail(p, idx, (0.86, 0.13, 0.32))
+        p, _, idx = make_sphere(16, 20, (0.014, 0.014, 0.012), (0, 1.32, 0.094))
+        detail(p, idx, (1.0, 0.72, 0.15))
     elif spec.kind == "monster":
         for sx in (-1.0, 1.0):
             t = np.linspace(0.0, 1.0, 8)
@@ -1352,6 +1355,8 @@ def build_torso_and_neck(spec: CharacterSpec) -> Tuple[Tuple[np.ndarray, np.ndar
             t_idx.append(i_s + tv)
             t_col.append(np.tile(np.array([0.96, 0.84, 0.42], dtype=np.float32), (len(p_s), 1)))
             tv += len(p_s)
+            p, _, idx = make_sphere(10, 12, (0.006, 0.009, 0.006), tuple(pts[-1]))
+            detail(p, idx, (0.99, 0.53, 0.14))
     elif spec.kind == "alien":
         # Cute retro chest badge on Zorp's white spacesuit!
         p_b, _, i_b = make_sphere(12, 16, radius=(0.028, 0.016, 0.008), center=(0.0, 1.298, 0.090))
@@ -1359,6 +1364,9 @@ def build_torso_and_neck(spec: CharacterSpec) -> Tuple[Tuple[np.ndarray, np.ndar
         t_idx.append(i_b + tv)
         t_col.append(np.tile(np.array([0.16, 0.78, 0.96], dtype=np.float32), (len(p_b), 1)))
         tv += len(p_b)
+        for k, tint in enumerate(((1, 0.34, 0.24), (1, 0.83, 0.27), (0.57, 1, 0.91))):
+            p, _, idx = make_sphere(10, 12, (0.004, 0.004, 0.004), ((k - 1) * 0.012, 1.298, 0.098))
+            detail(p, idx, tint)
 
     torso = (
         np.concatenate(t_pos, axis=0).astype(np.float32),
@@ -1472,6 +1480,9 @@ class GlbWriter:
         uv: Optional[np.ndarray] = None,
     ) -> int:
         normals = compute_smooth_normals(pos, idx)
+        if name == "eyeball_mesh":
+            # The UV split and polar vertices share an analytic sphere normal.
+            normals = pos / np.linalg.norm(pos, axis=1, keepdims=True)
         attrs: dict = {
             "POSITION": self.add_accessor(pos.astype(np.float32), "VEC3", 5126, 34962, with_minmax=True),
             "NORMAL": self.add_accessor(normals.astype(np.float32), "VEC3", 5126, 34962),
@@ -1505,7 +1516,7 @@ class GlbWriter:
             targets: List[dict] = []
             for m_i in range(68):
                 delta = morphs[:, m_i, :]
-                nz = np.flatnonzero(np.max(np.abs(delta), axis=1) > 1e-6)
+                nz = np.flatnonzero(np.max(np.abs(delta), axis=1) > 1e-5)
                 if len(nz) == 0:
                     t_acc = len(self.accessors)
                     self.accessors.append(
@@ -1517,7 +1528,7 @@ class GlbWriter:
                             "max": [0.0, 0.0, 0.0],
                         }
                     )
-                elif len(nz) < int(len(pos) * 0.45):
+                elif len(nz) < int(len(pos) * 0.80):
                     idx_type = 5123 if len(pos) < 65535 else 5125
                     idx_dtype = np.uint16 if len(pos) < 65535 else np.uint32
                     sp_idx_bv = self._append_bytes(np.ascontiguousarray(nz.astype(idx_dtype)).tobytes())
@@ -1542,7 +1553,16 @@ class GlbWriter:
                     )
                 else:
                     t_acc = self.add_accessor(delta, "VEC3", 5126, 34962, with_minmax=True)
-                targets.append({"POSITION": t_acc})
+                target = {"POSITION": t_acc}
+                # A closed lid faces forward even though the resting lid
+                # faces up/down. Rotate its shading along with its surface.
+                if b.morph_normals:
+                    if len(nz):
+                        normal_delta = compute_smooth_normals(pos + delta, idx) - normals
+                        target["NORMAL"] = self.add_accessor(normal_delta, "VEC3", 5126, 34962)
+                    else:
+                        target["NORMAL"] = t_acc  # same all-zero accessor
+                targets.append(target)
 
             primitives.append({"attributes": attrs, "indices": idx_acc, "material": b.material_idx, "targets": targets})
 
@@ -1560,7 +1580,7 @@ class GlbWriter:
         bin_data = b"".join(self.bin_chunks)
 
         gltf = {
-            "asset": {"version": "2.0", "generator": "GNM-JS Stylized OpenXR Generator v2"},
+            "asset": {"version": "2.0", "generator": "GNM-JS Stylized OpenXR Generator v3"},
             "scene": 0,
             "scenes": [{"name": "StylizedOpenXRScene", "nodes": root_nodes, "extras": scene_extras}],
             "nodes": self.nodes,
@@ -1597,19 +1617,19 @@ def generate_character_glb(spec: CharacterSpec, out_dir: str) -> str:
     eye_png = make_eyeball_texture(spec.iris_rgb, spec.iris_ring_rgb, cat_slit=spec.cat_slit)
     eye_tex = w.add_png_texture(eye_png)
 
-    mat_skin = w.add_material("stylized_skin", roughness=0.56, metallic=0.0)
+    mat_skin = w.add_material("stylized_skin", roughness=0.66, metallic=0.0)
     mat_lids = w.add_material("stylized_lids", roughness=0.52, metallic=0.0, double_sided=True)
     mat_mouth_in = w.add_material("stylized_mouth_cavity", roughness=0.88, metallic=0.0, double_sided=True)
     mat_brow = w.add_material("stylized_brow", roughness=0.74, metallic=0.0)
     mat_teeth = w.add_material("stylized_teeth", roughness=0.16, metallic=0.0)
     mat_tongue = w.add_material("stylized_tongue", roughness=0.20, metallic=0.0)
-    mat_eye = w.add_material("stylized_eye", roughness=0.05, metallic=0.0, tex_idx=eye_tex)
+    mat_eye = w.add_material("stylized_eye", roughness=0.21, metallic=0.0, tex_idx=eye_tex)
     mat_torso = w.add_material("stylized_outfit", roughness=0.68, metallic=0.0)
     mat_prop = w.add_material(
         "stylized_prop",
         roughness=0.22 if spec.kind == "frog" else 0.16,
-        metallic=0.72 if spec.kind == "frog" else 0.05,
-        emissive=(0.14, 0.72, 0.85) if spec.kind == "alien" else None,
+        metallic=0.38 if spec.kind == "frog" else 0.05,
+        emissive=(0.03, 0.35, 0.48) if spec.kind == "alien" else None,
     )
 
     # 1. Head skin + accents
@@ -1620,7 +1640,7 @@ def generate_character_glb(spec: CharacterSpec, out_dir: str) -> str:
     pb_skin.add(acc_pos, acc_idx, acc_col, acc_morph)
 
     # 2. Dedicated double-sided eyelids (full Wink & Blink coverage!)
-    pb_lids = PrimitiveBuilder(mat_lids)
+    pb_lids = PrimitiveBuilder(mat_lids, morph_normals=True)
     lid_pos, lid_idx, lid_col, lid_morph = build_eyelids(spec)
     pb_lids.add(lid_pos, lid_idx, lid_col, lid_morph)
 
@@ -1647,7 +1667,7 @@ def generate_character_glb(spec: CharacterSpec, out_dir: str) -> str:
         mp_pos, mp_idx, mp_col = metal_prop
         prop_mesh_idx = w.add_static_mesh("head_prop_mesh", mp_pos, mp_idx, mat_prop, col_lin=srgb_to_linear(mp_col))
 
-    eb_pos, eb_uv, eb_idx = make_sphere(26, 36, radius=(spec.eye_r, spec.eye_r, spec.eye_r), z_pole=True)
+    eb_pos, eb_uv, eb_idx = make_sphere(34, 48, radius=(spec.eye_r, spec.eye_r, spec.eye_r), z_pole=True)
     eye_mesh_idx = w.add_static_mesh("eyeball_mesh", eb_pos, eb_idx, mat_eye, uv=eb_uv)
 
     (to_p, to_i, to_c), (nk_p, nk_i, nk_c) = build_torso_and_neck(spec)
@@ -1673,8 +1693,13 @@ def generate_character_glb(spec: CharacterSpec, out_dir: str) -> str:
         w.nodes.append({"name": "head_prop_node", "mesh": prop_mesh_idx})
 
     out_path = os.path.join(out_dir, spec.filename)
-    # Slightly lower target Y so full collar/hoodie/bell clears the bottom control dock!
-    w.export_glb(out_path, [0], {"gnm_target_z": 1.43, "character": spec.display_name})
+    # Tell the driver the eye targets deform lids only, alongside eyeball joints.
+    w.export_glb(out_path, [0], {
+        "gnm_lid_follow": True,
+        "gnm_lip_seal": True,
+        "gnm_target_z": 1.47,
+        "character": spec.display_name,
+    })
     return out_path
 
 

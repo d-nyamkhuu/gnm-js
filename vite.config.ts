@@ -39,7 +39,8 @@ function copyRuntimeWasmPlugin(): Plugin {
     buildStart() {
       syncAll();
     },
-    configureServer() {
+    // Populate public/ before Vite indexes static files on a clean checkout.
+    configResolved() {
       syncAll();
     },
   };

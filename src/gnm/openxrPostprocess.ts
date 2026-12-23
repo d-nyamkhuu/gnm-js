@@ -89,7 +89,17 @@ export const enum OpenXRIdx {
   JAW_DROP = 24,
   LID_TIGHTENER_L = 28,
   LID_TIGHTENER_R = 29,
+  LIP_FUNNELER_LB = 34,
+  LIP_FUNNELER_RT = 37,
+  LIP_PRESSOR_L = 38,
+  LIP_PRESSOR_R = 39,
   LIPS_TOWARD = 50,
+  LOWER_LIP_DEPRESSOR_L = 51,
+  LOWER_LIP_DEPRESSOR_R = 52,
+  UPPER_LID_RAISER_L = 59,
+  UPPER_LID_RAISER_R = 60,
+  UPPER_LIP_RAISER_L = 61,
+  UPPER_LIP_RAISER_R = 62,
   TONGUE_OUT = 63,
   TONGUE_LEFT = 64,
   TONGUE_RIGHT = 65,
@@ -195,12 +205,12 @@ export class OpenXRSignalPostprocessor {
 
   private applyTonguePostprocessor(out: Float32Array): void {
     this.tongueHistory.push(out[OpenXRIdx.TONGUE_OUT]);
-    if (this.tongueHistory.length > 9) this.tongueHistory.shift();
-    if (this.tongueHistory.length >= 3) {
-      const sorted = [...this.tongueHistory].sort((a, b) => a - b);
-      const mid = sorted.length >>> 1;
-      out[OpenXRIdx.TONGUE_OUT] =
-        sorted.length % 2 === 1 ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid]);
+    // A three-frame median rejects single-frame spikes with one frame of
+    // delay. Longer windows can discard an entire gesture at low input FPS.
+    if (this.tongueHistory.length > 3) this.tongueHistory.shift();
+    if (this.tongueHistory.length === 3) {
+      const [a, b, c] = this.tongueHistory;
+      out[OpenXRIdx.TONGUE_OUT] = Math.max(Math.min(a, b), Math.min(Math.max(a, b), c));
     }
 
     // Open mouth for tongue up/down to avoid lip collisions

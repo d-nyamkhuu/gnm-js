@@ -165,6 +165,8 @@ export class OpenXRAvatarDriver {
   private readonly morphBindings: MorphBinding[] = [];
   private readonly neckFractions: readonly [number, number, number];
 
+  private readonly lidFollow: boolean;
+  private readonly lipSeal: boolean;
   private mirror: boolean;
   private smoothingLerp: number;
 
@@ -183,6 +185,10 @@ export class OpenXRAvatarDriver {
 
   constructor(avatarRoot: THREE.Object3D, options: AvatarDriverOptions = {}) {
     this.root = avatarRoot;
+    // The bundled avatars use gaze morphs for lids only. Other rigs may
+    // rotate the eyeball itself with these morphs, duplicating joint motion.
+    this.lidFollow = avatarRoot.userData.gnm_lid_follow === true;
+    this.lipSeal = avatarRoot.userData.gnm_lip_seal === true;
     this.mirror = options.mirror ?? true;
     this.neckFractions = options.neckFractions ?? [0.2, 0.3, 0.5];
     const alpha = options.smoothing ?? 0.35;
@@ -280,6 +286,12 @@ export class OpenXRAvatarDriver {
     };
   }
 
+  eyePositions(): [THREE.Vector3, THREE.Vector3] | null {
+    const [, , , left, right] = this.boneSlots;
+    if (!left || !right) return null;
+    return [left.bone.getWorldPosition(new THREE.Vector3()), right.bone.getWorldPosition(new THREE.Vector3())];
+  }
+
   setMirror(mirror: boolean): void {
     this.mirror = mirror;
   }
@@ -303,20 +315,26 @@ export class OpenXRAvatarDriver {
     if (!frame.valid) return;
     const { openxrWeights, headRotVec, leftEyeRotVec, rightEyeRotVec } = frame;
     const mirror = this.mirror;
-    const hasEyeBones = this.stats.hasEyeBones;
-
     for (let i = 0; i < 68; i++) {
-      if (
-        hasEyeBones &&
-        i >= OpenXRIdx.EYES_LOOK_DOWN_L &&
-        i <= OpenXRIdx.EYES_LOOK_UP_R
-      ) {
-        this.targetWeights[i] = 0;
-        continue;
+      const w = openxrWeights[mirror ? MIRROR_INDEX_MAP[i] : i] ?? 0;
+      this.targetWeights[i] = Number.isFinite(w) ? Math.max(0, Math.min(1, w)) : 0;
+    }
+
+    if (this.lipSeal) {
+      // Keep closed-mouth speech poses closed. The mapper can predict jaw
+      // motion alongside lip contact. Only resolve this on the bundled rigs,
+      // whose jaw target also separates the lips.
+      const w = this.targetWeights;
+      const press = Math.min(w[OpenXRIdx.LIP_PRESSOR_L], w[OpenXRIdx.LIP_PRESSOR_R]);
+      const contact = Math.max(w[OpenXRIdx.LIPS_TOWARD], press) * (1 - w[OpenXRIdx.TONGUE_OUT]);
+      w[OpenXRIdx.JAW_DROP] *= 1 - contact;
+      for (let i = OpenXRIdx.LIP_FUNNELER_LB; i <= OpenXRIdx.LIP_FUNNELER_RT; i++) {
+        w[i] *= 1 - contact;
       }
-      const srcIdx = mirror ? MIRROR_INDEX_MAP[i] : i;
-      const w = openxrWeights[srcIdx] ?? 0;
-      this.targetWeights[i] = w < 0 ? 0 : w > 1 ? 1 : w;
+      for (let side = 0; side < 2; side++) {
+        w[OpenXRIdx.LOWER_LIP_DEPRESSOR_L + side] *= 1 - contact;
+        w[OpenXRIdx.UPPER_LIP_RAISER_L + side] *= 1 - contact;
+      }
     }
 
     const hx = headRotVec[0];
@@ -326,8 +344,8 @@ export class OpenXRAvatarDriver {
 
     const lSrc = mirror ? rightEyeRotVec : leftEyeRotVec;
     const rSrc = mirror ? leftEyeRotVec : rightEyeRotVec;
-    this.setQuatFromAxisAngleVec(lSrc[0], mirror ? -lSrc[1] : lSrc[1], 0, this.targetLeftEyeQuat);
-    this.setQuatFromAxisAngleVec(rSrc[0], mirror ? -rSrc[1] : rSrc[1], 0, this.targetRightEyeQuat);
+    this.setGaze(lSrc, 0, this.targetLeftEyeQuat);
+    this.setGaze(rSrc, 1, this.targetRightEyeQuat);
 
     if (immediate) {
       this.currentWeights.set(this.targetWeights);
@@ -368,6 +386,34 @@ export class OpenXRAvatarDriver {
     this.targetRightEyeQuat.identity();
     this.currentRightEyeQuat.identity();
     this.applyCurrentPoseToRig();
+  }
+
+  private setGaze(vector: Float32Array, side: 0 | 1, out: THREE.Quaternion): void {
+    const w = this.targetWeights;
+    // Prefer the measured rotation. For weights-only input invert the gaze
+    // scales from applyEyeLookConverter, after mirroring both side and direction.
+    let pitch = vector[0];
+    let yaw = this.mirror ? -vector[1] : vector[1];
+    if (!pitch && !yaw) {
+      const deg = Math.PI / 180;
+      pitch = deg * (30 * w[OpenXRIdx.EYES_LOOK_DOWN_L + side] - 15 * w[OpenXRIdx.EYES_LOOK_UP_L + side]);
+      yaw = deg * (
+        (side ? 30 : 35) * w[OpenXRIdx.EYES_LOOK_LEFT_L + side] -
+        (side ? 35 : 30) * w[OpenXRIdx.EYES_LOOK_RIGHT_L + side]
+      );
+    }
+    this.setQuatFromAxisAngleVec(pitch, yaw, 0, out);
+    if (!this.boneSlots[3 + side]) return;
+    for (let i = OpenXRIdx.EYES_LOOK_DOWN_L + side; i <= OpenXRIdx.EYES_LOOK_UP_R; i += 2) {
+      w[i] *= this.lidFollow ? 1 - w[OpenXRIdx.EYES_CLOSED_L + side] : 0;
+    }
+    if (this.lidFollow) {
+      // A blink already spans the whole globe. Fade the competing lid motions
+      // so simultaneous squint, widening and gaze cannot invert the lids.
+      const open = 1 - w[OpenXRIdx.EYES_CLOSED_L + side];
+      w[OpenXRIdx.UPPER_LID_RAISER_L + side] *= open;
+      w[OpenXRIdx.LID_TIGHTENER_L + side] *= open;
+    }
   }
 
   private setQuatFromAxisAngleVec(rx: number, ry: number, rz: number, out: THREE.Quaternion): void {

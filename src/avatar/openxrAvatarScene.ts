@@ -1,67 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { OPENXR_EXPRESSION_NAMES, OpenXRIdx } from '../gnm/openxrPostprocess';
-import { ARKIT_NAME_TO_OPENXR_INDEX } from '../lib/openxrAvatarDriver';
-
-interface BoneSlot {
-  bone: THREE.Object3D;
-  restQuat: THREE.Quaternion;
-}
-
-interface MorphBinding {
-  mesh: THREE.Mesh;
-  /** Maps canonical OpenXR index `[0..67]` -> morphTargetInfluences index (or -1). */
-  openxrToMorph: Int16Array;
-}
-
-const NECK_FRACTIONS: readonly [number, number, number] = [0.2, 0.3, 0.5];
-
-const BONE_PATTERNS: readonly (readonly string[])[] = [
-  ['cn_neckbase_jnt', 'neck_base', 'neckbase', 'neck_01', 'neck01'],
-  ['cn_neckmid_jnt', 'neck_mid', 'neckmid', 'neck_02', 'neck02', 'neck'],
-  ['cn_head_jnt', 'm_head', 'head'],
-  ['lf_eye_jnt', 'l_eye', 'eye_l', 'left_eye', 'lefteye', 'eyeball_l', 'l_eyeball'],
-  ['rt_eye_jnt', 'r_eye', 'eye_r', 'right_eye', 'righteye', 'eyeball_r', 'r_eyeball'],
-];
-
-const IGNORED_BONE_SUFFIXES = ['_end', 'headtop', 'effector'];
-
-function normalizeName(raw: string): string {
-  return raw.toLowerCase().replace(/[^a-z0-9]/g, '');
-}
-
-const CANONICAL_NORM_TO_IDX = new Map<string, number>(
-  OPENXR_EXPRESSION_NAMES.map((name, idx) => [normalizeName(name), idx])
-);
-
-// Build L <-> R swap lookup table for selfie mirror mode
-const MIRROR_INDEX_MAP = new Int16Array(68);
-(() => {
-  const byName = new Map(OPENXR_EXPRESSION_NAMES.map((n, i) => [n, i]));
-  for (let i = 0; i < 68; i++) {
-    const name = OPENXR_EXPRESSION_NAMES[i];
-    let swapped = name;
-    if (name.endsWith('L')) swapped = name.slice(0, -1) + 'R';
-    else if (name.endsWith('R')) swapped = name.slice(0, -1) + 'L';
-    else if (name.endsWith('LB')) swapped = name.slice(0, -2) + 'RB';
-    else if (name.endsWith('RB')) swapped = name.slice(0, -2) + 'LB';
-    else if (name.endsWith('LT')) swapped = name.slice(0, -2) + 'RT';
-    else if (name.endsWith('RT')) swapped = name.slice(0, -2) + 'LT';
-    else if (name.includes('Left')) swapped = name.replace('Left', 'Right');
-    else if (name.includes('Right')) swapped = name.replace('Right', 'Left');
-    MIRROR_INDEX_MAP[i] = byName.get(swapped) ?? i;
-  }
-  // For EyesLookLeftL/RightL: both side (L/R) and direction (Left/Right) flip
-  const swapEyeLook = (a: number, b: number) => {
-    MIRROR_INDEX_MAP[a] = b;
-    MIRROR_INDEX_MAP[b] = a;
-  };
-  swapEyeLook(OpenXRIdx.EYES_LOOK_LEFT_L, OpenXRIdx.EYES_LOOK_RIGHT_R);
-  swapEyeLook(OpenXRIdx.EYES_LOOK_RIGHT_L, OpenXRIdx.EYES_LOOK_LEFT_R);
-  swapEyeLook(OpenXRIdx.EYES_LOOK_UP_L, OpenXRIdx.EYES_LOOK_UP_R);
-  swapEyeLook(OpenXRIdx.EYES_LOOK_DOWN_L, OpenXRIdx.EYES_LOOK_DOWN_R);
-})();
+import { OpenXRAvatarDriver } from '../lib/openxrAvatarDriver';
 
 export interface AvatarPoseInput {
   openxrWeights: Float32Array;
@@ -104,22 +44,17 @@ export class OpenXRAvatarScene {
   private sharedGpuDevice: GPUDevice | null = null;
 
   private avatarRoot: THREE.Object3D | null = null;
-  private boneSlots: (BoneSlot | null)[] = [null, null, null, null, null];
-  private morphBindings: MorphBinding[] = [];
-
-  // Smooth quaternion interpolation state for jitter-free rendering
-  private readonly targetHeadQuat = new THREE.Quaternion();
-  private readonly currentHeadQuat = new THREE.Quaternion();
-  private readonly targetLeftEyeQuat = new THREE.Quaternion();
-  private readonly currentLeftEyeQuat = new THREE.Quaternion();
-  private readonly targetRightEyeQuat = new THREE.Quaternion();
-  private readonly currentRightEyeQuat = new THREE.Quaternion();
-
-  private readonly tmpAxis = new THREE.Vector3();
-  private readonly tmpQuat = new THREE.Quaternion();
-  private readonly currentWeights = new Float32Array(68);
-  private readonly targetWeights = new Float32Array(68);
-  private smoothingLerp = 0.45;
+  private driver: OpenXRAvatarDriver | null = null;
+  private smoothing = 0.35;
+  // Tracking buffers are reused. Keep a snapshot for switches while paused.
+  private readonly pose = {
+    valid: true,
+    openxrWeights: new Float32Array(68),
+    headRotVec: new Float32Array(3),
+    leftEyeRotVec: new Float32Array(3),
+    rightEyeRotVec: new Float32Array(3),
+    mirror: false,
+  };
   private rafId = 0;
   private readonly isMobile: boolean;
   private readonly isIos: boolean;
@@ -251,19 +186,19 @@ export class OpenXRAvatarScene {
   }
 
   private setupStudioLighting(): void {
-    const hemi = new THREE.HemisphereLight(0xf6f3ee, 0x262c38, 1.15);
+    const hemi = new THREE.HemisphereLight(0xfff6f1, 0xebd8ff, 1.42);
     this.scene.add(hemi);
 
-    const key = new THREE.DirectionalLight(0xfff4e6, 1.65);
+    const key = new THREE.DirectionalLight(0xfff1e4, 2.05);
     key.position.set(1.1, 2.2, 2.0);
     this.scene.add(key);
 
-    const fill = new THREE.DirectionalLight(0xc9d9f0, 0.75);
-    fill.position.set(-1.6, 1.5, 1.2);
+    const fill = new THREE.DirectionalLight(0xd4e6ff, 0.95);
+    fill.position.set(-1.6, 0.15, 1.2);
     this.scene.add(fill);
 
-    const rim = new THREE.DirectionalLight(0xffe7c9, 0.85);
-    rim.position.set(-0.4, 2.1, -1.8);
+    const rim = new THREE.DirectionalLight(0xffe7dc, 2.15);
+    rim.position.set(-1.1, 1.7, -1.4);
     this.scene.add(rim);
   }
 
@@ -273,6 +208,8 @@ export class OpenXRAvatarScene {
     const w = parent.clientWidth || window.innerWidth;
     const h = parent.clientHeight || window.innerHeight;
     this.camera.aspect = w / h;
+    // Keep cheeks and ears in frame on tall phones without resetting orbit.
+    this.camera.zoom = Math.min(1, this.camera.aspect / 0.69);
     this.camera.updateProjectionMatrix();
     this.renderer?.setSize(w, h, false);
   };
@@ -291,63 +228,14 @@ export class OpenXRAvatarScene {
     this.scene.add(root);
     this.avatarRoot = root;
 
-    // Discover bone slots (neckBase, neckMid, head, leftEye, rightEye)
-    this.boneSlots = [null, null, null, null, null];
-    const allObjects: THREE.Object3D[] = [];
-    root.traverse((obj) => allObjects.push(obj));
-
-    for (let slot = 0; slot < BONE_PATTERNS.length; slot++) {
-      const patterns = BONE_PATTERNS[slot];
-      let found: THREE.Object3D | null = null;
-      for (const pat of patterns) {
-        found =
-          allObjects.find((o) => {
-            const n = o.name.toLowerCase();
-            if (!n || IGNORED_BONE_SUFFIXES.some((s) => n.endsWith(s))) return false;
-            return n === pat || n.includes(pat);
-          }) ?? null;
-        if (found) break;
-      }
-      if (found) {
-        this.boneSlots[slot] = { bone: found, restQuat: found.quaternion.clone() };
-      }
-    }
-
-    // Discover morph target bindings on all skinned/morphed meshes
-    this.morphBindings = [];
-    let maxMatchedMorphs = 0;
-    root.traverse((obj) => {
-      const mesh = obj as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      mesh.frustumCulled = false;
-
-      if (mesh.morphTargetDictionary && mesh.morphTargetInfluences) {
-        const map = new Int16Array(68).fill(-1);
-        let matched = 0;
-        for (const [rawName, morphIdx] of Object.entries(mesh.morphTargetDictionary)) {
-          const norm = normalizeName(rawName);
-          const oxrIdx = CANONICAL_NORM_TO_IDX.get(norm) ?? ARKIT_NAME_TO_OPENXR_INDEX[norm];
-          if (oxrIdx !== undefined && map[oxrIdx] === -1) {
-            map[oxrIdx] = morphIdx;
-            matched++;
-          } else if (norm === 'tonguetipalveolar' && map[OpenXRIdx.TONGUE_UP] === -1) {
-            map[OpenXRIdx.TONGUE_UP] = morphIdx;
-          } else if (norm === 'tonguetipinterdental' && map[OpenXRIdx.TONGUE_DOWN] === -1) {
-            map[OpenXRIdx.TONGUE_DOWN] = morphIdx;
-          }
-        }
-        if (matched > 0) {
-          this.morphBindings.push({ mesh, openxrToMorph: map });
-          if (matched > maxMatchedMorphs) maxMatchedMorphs = matched;
-        }
-      }
+    this.driver = new OpenXRAvatarDriver(root, {
+      mirror: this.pose.mirror,
+      smoothing: this.smoothing,
     });
-
-    // Auto-frame portrait camera on head/eye height
-    this.frameAvatar(root, gltf.userData);
-
-    const matchedBones = this.boneSlots.filter((b) => b !== null).length;
-    return { matchedMorphs: maxMatchedMorphs, matchedBones };
+    this.frameAvatar(root, root.userData);
+    this.driver.applyFrame(this.pose, true);
+    const { matchedMorphs, matchedBones } = this.driver.stats;
+    return { matchedMorphs, matchedBones };
   }
 
   private frameAvatar(root: THREE.Object3D, extras: Record<string, unknown> | undefined): void {
@@ -355,14 +243,15 @@ export class OpenXRAvatarScene {
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
 
+    const eyes = this.driver?.eyePositions();
     let targetY = center.y;
     if (typeof extras?.gnm_target_z === 'number' && Number.isFinite(extras.gnm_target_z)) {
       targetY = extras.gnm_target_z;
-    } else if (this.boneSlots[3] && this.boneSlots[4]) {
-      const pL = new THREE.Vector3();
-      const pR = new THREE.Vector3();
-      this.boneSlots[3].bone.getWorldPosition(pL);
-      this.boneSlots[4].bone.getWorldPosition(pR);
+      // Center the authored portrait independently of asymmetric accessories.
+      center.x = 0;
+      center.z = 0;
+    } else if (eyes) {
+      const [pL, pR] = eyes;
       targetY = 0.5 * (pL.y + pR.y) - 0.015;
     } else if (size.y > 0.6) {
       targetY = box.max.y - 0.16;
@@ -370,7 +259,6 @@ export class OpenXRAvatarScene {
 
     const headSpan = Math.min(size.y, 0.48);
     const dist = Math.max(0.68, headSpan * 2.05);
-
     this.controls.target.set(center.x, targetY - 0.01, center.z);
     this.camera.position.set(center.x, targetY + 0.01, center.z + dist);
     this.controls.update();
@@ -378,105 +266,23 @@ export class OpenXRAvatarScene {
 
   /** Updates the avatar's target OpenXR blendshapes, head/neck pose, and eye gaze. */
   setPose(input: AvatarPoseInput, immediate = false): void {
-    const { openxrWeights, headRotVec, leftEyeRotVec, rightEyeRotVec, mirror } = input;
-
-    const hasEyeBones = this.boneSlots[3] !== null && this.boneSlots[4] !== null;
-    for (let i = 0; i < 68; i++) {
-      if (
-        hasEyeBones &&
-        i >= OpenXRIdx.EYES_LOOK_DOWN_L &&
-        i <= OpenXRIdx.EYES_LOOK_UP_R
-      ) {
-        this.targetWeights[i] = 0;
-        continue;
-      }
-      const srcIdx = mirror ? MIRROR_INDEX_MAP[i] : i;
-      const w = openxrWeights[srcIdx] ?? 0;
-      this.targetWeights[i] = w < 0 ? 0 : w > 1 ? 1 : w;
+    if (input.openxrWeights.length === 68) {
+      this.pose.openxrWeights.set(input.openxrWeights);
+    } else {
+      this.pose.openxrWeights.fill(0);
+      this.pose.openxrWeights.set(input.openxrWeights.subarray(0, 68));
     }
-
-    // Head rotation: mirror negates yaw (Y) and roll (Z)
-    const hx = headRotVec[0];
-    const hy = mirror ? -headRotVec[1] : headRotVec[1];
-    const hz = mirror ? -headRotVec[2] : headRotVec[2];
-    this.setQuatFromAxisAngleVec(hx, hy, hz, this.targetHeadQuat);
-
-    // Eye gaze: mirror swaps left/right eyes and negates yaw (Y)
-    const lSrc = mirror ? rightEyeRotVec : leftEyeRotVec;
-    const rSrc = mirror ? leftEyeRotVec : rightEyeRotVec;
-    this.setQuatFromAxisAngleVec(lSrc[0], mirror ? -lSrc[1] : lSrc[1], 0, this.targetLeftEyeQuat);
-    this.setQuatFromAxisAngleVec(rSrc[0], mirror ? -rSrc[1] : rSrc[1], 0, this.targetRightEyeQuat);
-
-    if (immediate) {
-      this.currentWeights.set(this.targetWeights);
-      this.currentHeadQuat.copy(this.targetHeadQuat);
-      this.currentLeftEyeQuat.copy(this.targetLeftEyeQuat);
-      this.currentRightEyeQuat.copy(this.targetRightEyeQuat);
-      this.applyCurrentPoseToRig();
-    }
+    this.pose.headRotVec.set(input.headRotVec);
+    this.pose.leftEyeRotVec.set(input.leftEyeRotVec);
+    this.pose.rightEyeRotVec.set(input.rightEyeRotVec);
+    this.pose.mirror = input.mirror;
+    this.driver?.setMirror(input.mirror);
+    this.driver?.applyFrame(this.pose, immediate);
   }
 
   setRenderSmoothing(alpha: number): void {
-    // Higher alpha -> smoother visual interpolation between inference frames
-    this.smoothingLerp = Math.max(0.18, Math.min(0.85, 1 - alpha * 0.72));
-  }
-
-  private setQuatFromAxisAngleVec(rx: number, ry: number, rz: number, out: THREE.Quaternion): void {
-    const angle = Math.hypot(rx, ry, rz);
-    if (angle < 1e-6) {
-      out.identity();
-      return;
-    }
-    this.tmpAxis.set(rx / angle, ry / angle, rz / angle);
-    out.setFromAxisAngle(this.tmpAxis, angle);
-  }
-
-  private applyCurrentPoseToRig(): void {
-    // 1. Apply 68 OpenXR blendshapes
-    for (let b = 0; b < this.morphBindings.length; b++) {
-      const { mesh, openxrToMorph } = this.morphBindings[b];
-      const influences = mesh.morphTargetInfluences;
-      if (!influences) continue;
-      for (let i = 0; i < 68; i++) {
-        const mIdx = openxrToMorph[i];
-        if (mIdx >= 0 && mIdx < influences.length) {
-          influences[mIdx] = this.currentWeights[i];
-        }
-      }
-    }
-
-    // 2. Apply hierarchical neck/head split (20% / 30% / 50% matching Google openxr_avatar.py)
-    const q = this.currentHeadQuat;
-    const wClamped = Math.max(-1, Math.min(1, q.w));
-    const totalAngle = 2 * Math.acos(wClamped);
-    const sinHalf = Math.sqrt(Math.max(0, 1 - wClamped * wClamped));
-    if (sinHalf > 1e-5 && totalAngle > 1e-5) {
-      this.tmpAxis.set(q.x / sinHalf, q.y / sinHalf, q.z / sinHalf);
-    } else {
-      this.tmpAxis.set(0, 1, 0);
-    }
-
-    for (let slot = 0; slot < 3; slot++) {
-      const entry = this.boneSlots[slot];
-      if (!entry) continue;
-      // If neck bones are absent on a custom avatar, give full rotation to head bone
-      const frac =
-        slot === 2 && !this.boneSlots[0] && !this.boneSlots[1] ? 1.0 : NECK_FRACTIONS[slot];
-      this.tmpQuat.setFromAxisAngle(this.tmpAxis, totalAngle * frac);
-      entry.bone.quaternion.copy(entry.restQuat).multiply(this.tmpQuat);
-    }
-
-    // 3. Apply left & right eye gaze rotations
-    if (this.boneSlots[3]) {
-      this.boneSlots[3].bone.quaternion
-        .copy(this.boneSlots[3].restQuat)
-        .multiply(this.currentLeftEyeQuat);
-    }
-    if (this.boneSlots[4]) {
-      this.boneSlots[4].bone.quaternion
-        .copy(this.boneSlots[4].restQuat)
-        .multiply(this.currentRightEyeQuat);
-    }
+    this.smoothing = alpha;
+    this.driver?.setSmoothing(alpha);
   }
 
   private startRenderLoop(): void {
@@ -491,18 +297,7 @@ export class OpenXRAvatarScene {
       const prevMs = this.lastRenderMs || now - 33.33;
       this.lastRenderMs = now;
       const dtSec = Math.min(0.06, Math.max(0.001, (now - prevMs) / 1000));
-      // Framerate-independent exponential smoothing referenced to a 30 Hz baseline
-      const t = 1 - Math.pow(1 - this.smoothingLerp, dtSec * 30);
-      const tEye = Math.min(1, 1 - Math.pow(1 - Math.min(0.95, this.smoothingLerp * 1.25), dtSec * 30));
-
-      for (let i = 0; i < 68; i++) {
-        this.currentWeights[i] += (this.targetWeights[i] - this.currentWeights[i]) * t;
-      }
-      this.currentHeadQuat.slerp(this.targetHeadQuat, t);
-      this.currentLeftEyeQuat.slerp(this.targetLeftEyeQuat, tEye);
-      this.currentRightEyeQuat.slerp(this.targetRightEyeQuat, tEye);
-
-      this.applyCurrentPoseToRig();
+      this.driver?.update(dtSec);
       this.controls.update();
       this.renderer?.render(this.scene, this.camera);
     };
