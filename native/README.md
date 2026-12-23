@@ -70,6 +70,7 @@ All numbers measured on an **NVIDIA GeForce RTX 3050 Laptop GPU (4 GB VRAM, Ampe
 
 | Engine Variant | Latency | Warm FPS | Soak FPS | Engine Size | GPU VRAM | Accuracy vs. TFLite FP32 |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| TFLite CPU (`ai_edge_litert` XNNPACK ref) | 2,264–5,350 ms | 0.2–0.4 FPS | — | 1,785.9 MB | — | Reference |
 | Mixed-Precision FP16 (`gmr_head_fp16.engine`) | 26.22 ms | 38.1 FPS | 38.0 FPS | 897.2 MB | 1,701 MB | Cosine `0.99996–1.00000` |
 | FP16 + FlashAttention (`gmr_head_fp16_flash.engine`) | 19.49 ms | 51.3 FPS | 49.9 FPS | 896.4 MB | 1,699 MB | Cosine `0.99995–1.00000` |
 | **SmoothQuant INT8 + Flash (`gmr_head_sq_int8_flash.engine`)** | **16.48 ms** | **60.7 FPS** | **61.6 FPS** | **633.9 MB** | **1,592 MB** | **OpenXR 68-ch MAE `0.0038–0.0045`, cos `0.9991–0.9996`** |
@@ -78,6 +79,7 @@ All numbers measured on an **NVIDIA GeForce RTX 3050 Laptop GPU (4 GB VRAM, Ampe
 
 | Engine Variant | Latency | Warm FPS | Engine Size | GPU VRAM | Accuracy vs. TFLite FP32 |
 | --- | ---: | ---: | ---: | ---: | --- |
+| TFLite CPU (`ai_edge_litert` XNNPACK ref) | 9,652–11,264 ms | 0.09 FPS | 1,514.2 MB | — | Reference |
 | Mixed-Precision FP16 (`glr_head_large_fp16.engine`) | 99.50 ms | 10.0 FPS | 759.2 MB | 1,643 MB | Mean `0.40 px` (448×448) |
 | FP16 + FlashAttention (`glr_head_large_fp16_flash.engine`) | 58.97 ms | 17.0 FPS | 759.8 MB | 1,641 MB | Mean `0.39–0.41 px` |
 | **SmoothQuant INT8 + Flash (`glr_head_large_sq_int8_flash.engine`)** | **45.47 ms** | **22.0 FPS** | **539.8 MB** | **1,550 MB** | **Mean `0.47–0.52 px` (p95 `1.51 px`)** |
@@ -110,10 +112,21 @@ Google releases `gmr_head` (~1.79 GB) and `glr_head_large` (~1.51 GB) as **JAX-e
 ### 4. GPU-Calibrated SmoothQuant INT8 (`+19%` to `+30%` more FPS, `-30%` engine size)
 - **Script:** [`native/scripts/build_smoothquant_int8.py`](scripts/build_smoothquant_int8.py)
 - Four key engineering lessons on TensorRT 11.5 + ViT quantization:
-  1. **GPU-side per-channel calibration:** CPU ONNX Runtime calibration stalls on 1.7 GB ViT models. Instead, we instrument the FP16 FlashAttention graph with lightweight `Abs → ReduceMax` outputs and run 96 real face frames directly on the RTX 3050 in **3–11 seconds**.
+  1. **GPU-side per-channel calibration:** CPU ONNX Runtime calibration stalls on 1.7 GB ViT models. Instead, we instrument the FP16 FlashAttention graph with lightweight `Abs → ReduceMax` outputs and run 96 real face frames directly on the RTX 3050 in **3–11 seconds**, immediately revealing severe per-channel activation outliers (up to **`80.1×`** max/median ratio on `gmr_head` and **`115×`** on `glr_head_large`).
   2. **SmoothQuant (`α = 0.5`) with zero-overhead LayerNorm folding:** Migrates activation outlier difficulty from activations into weights via `s_j = max(|X_j|)^α / max(|W_j|)^(1-α)`. Whenever the producer is a `LayerNormalization`, `1 / s_j` is folded straight into `gamma`/`beta` with zero extra runtime ops.
-  3. **Mandatory `out_qdq` on TensorRT 11.5:** Micro-benchmarking revealed that leaving Q/DQ only on `MatMul` inputs triggers a **~9× slower** software-dequantize fallback (`2.35 ms/GEMM`). Adding calibrated output Q/DQ (`omax`) unlocks native Ampere **INT8 Tensor Core GEMMs** (`16.48 ms` GMR, `45.47 ms` GLR).
-  4. **Selective FP16 protection (`--skip-gelu-fc2 --skip-o-proj`):** Post-GELU `fc2` and attention `o_proj` projections exhibit severe channel outliers; keeping them in FP16 while quantizing QKV + FFN1 weights per-channel to symmetric INT8 reduces `gmr_head` OpenXR 68-ch MAE to **0.0038–0.0045** (`cos 0.9994`) and `glr_head_large` error to **0.47–0.52 px**.
+  3. **Mandatory `out_qdq` on TensorRT 11.5:** Micro-benchmarking revealed that leaving Q/DQ only on `MatMul` inputs triggers a **~9× slower** software-dequantize fallback (`2.35 ms/GEMM`, slowing `gmr_head` to `28.47 ms` — worse than FP16 Flash!). Adding calibrated output Q/DQ (`omax`) unlocks native Ampere **INT8 Tensor Core GEMMs** (`16.48 ms` GMR, `45.47 ms` GLR).
+  4. **Selective FP16 protection (`--skip-gelu-fc2 --skip-o-proj`):** Post-GELU `fc2` and especially the 43 attention `o_proj` projections dominate INT8 error; keeping them in FP16 while quantizing QKV + FFN1 weights per-channel to symmetric INT8 cuts `gmr_head` expression error from `58–69%` down to `7.0–11.5%` PCA (`0.0038–0.0045` OpenXR 68-ch MAE, `cos 0.9994`) and `glr_head_large` error to `0.47–0.52 px`.
+
+#### INT8 Quantization Ablation (`gmr_head` on RTX 3050 4 GB)
+
+| Configuration | Quantized FCs | Engine Size | Latency (FPS) | Expr `rel_l2` / `cos` | Rot `rel_l2` | Outcome |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Naive MinMax INT8 (`out_qdq`, no SmoothQuant) | `240 / 240` | 456 MB | 18.21 ms (54.9 FPS) | `58–69%` | degraded | Rejected (activation outlier collapse) |
+| SmoothQuant `α=0.5`, **no `out_qdq`** (input Q/DQ only) | `240 / 240` | 459 MB | 28.47 ms (35.1 FPS) | `15.4–19.6%` (`0.984–0.988`) | `0.83–2.45%` | Rejected (slower than FP16 Flash; software fallback) |
+| SmoothQuant `α=0.5` + `out_qdq`, skip `gelu_fc2` only (`o_proj` INT8) | `206 / 240` | 591 MB | 15.13 ms (66.1 FPS) | `36.4–46.7%` (`0.886–0.937`) | `16.9%` | Rejected (`o_proj` outliers corrupt pose & expr) |
+| SmoothQuant `α=0.5` + `out_qdq`, skip `ratio>20×` (`o_proj` INT8) | `211 / 240` | 509 MB | 13.18 ms (75.9 FPS) | `31.7–43.7%` (`0.908–0.949`) | `4.0–7.2%` | Rejected (still high expression drift) |
+| SmoothQuant `α=0.5` + `out_qdq`, skip `fc2` + `o_proj` + `ratio>25×` | `154 / 240` | 655 MB | 15.76 ms (63.5 FPS) | `9.6–12.3%` (`0.993–0.996`) | `1.04–1.76%` | Larger & slightly noisier than clean `fc2+o_proj` skip |
+| **SmoothQuant `α=0.5` + `out_qdq`, skip `gelu_fc2` + `o_proj`** | **`163 / 240`** | **634 MB** | **16.48 ms (60.7 FPS)** | **`7.0–11.5%` (`0.993–0.998`) · OXR MAE `0.0038–0.0045`** | **`0.46–1.51%`** | **Selected (best speed/accuracy balance)** |
 
 ---
 
