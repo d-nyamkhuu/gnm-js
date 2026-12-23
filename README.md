@@ -116,6 +116,21 @@ Shown at top of this README: zero-backend dual-mode tracking across Windows, mac
 
 ---
 
+## Native Desktop App (TensorRT 11.5 · Full-Size GNM v4.0 Models)
+
+For desktop NVIDIA GPUs (including **4 GB laptop GPUs** like the RTX 3050), this repo also includes **GNM-Native Avatar Studio** ([`native/README.md`](native/README.md)) — a native **PySide6 + ModernGL PBR + TensorRT 11.5** desktop app running Google's full-size **`gmr_head`** (~1.79 GB) and **`glr_head_large`** (~1.51 GB) models with **ONNX opset-23 FlashAttention** and **GPU-calibrated SmoothQuant INT8**, plus direct **383-PCA + 253-ID** driving of Google's official `gnm_head.npz` mesh:
+
+![GNM-Native Studio running GNM Head 383-PCA with TensorRT 11.5](docs/images/native_studio_gnm_head.png)
+
+| Full-Size Model (RTX 3050 4 GB) | FP16 Baseline | FP16 + FlashAttention | SmoothQuant INT8 + Flash | Accuracy vs. TFLite FP32 |
+| --- | --- | --- | --- | --- |
+| **`gmr_head`** (252×252 · Direct 3D) | 26.2 ms (38.1 FPS) | 19.5 ms (51.3 FPS) | **16.5 ms (60.7 FPS)** · 634 MB | OpenXR MAE `0.004`, cos `0.9994` |
+| **`glr_head_large`** (448×448 · 729 pts) | 99.5 ms (10.0 FPS) | 59.0 ms (17.0 FPS) | **45.5 ms (22.0 FPS)** · 540 MB | Mean `0.47 px` (p95 `1.51 px`) |
+
+See **[`native/README.md`](native/README.md)** for the full TFLite → ONNX → FlashAttention → SmoothQuant INT8 conversion guide, architecture diagram, RTX 3050 benchmark progression chart, and setup instructions.
+
+---
+
 ## Use as a Library (`gnm-js` & `gnm-js/core`)
 
 `gnm-js` is packaged as a reusable TypeScript/ESM SDK with two entrypoints so you can plug real-time client-side face tracking into **any 3D character** and feed **any input** (`<video>`, webcam, WebRTC stream, `<img>`, `<canvas>`, or `ImageBitmap`):
