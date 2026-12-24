@@ -1,6 +1,6 @@
 # Asset Pipeline & Release Recipes (How-to Guide)
 
-Maintainer recipes for regenerating derived `.glb` avatars, WebGPU/WGSL model weights, and publishing new `gnm-tracker` releases to npm.
+Maintainer recipes for regenerating derived `.glb` avatars, WebGPU/WGSL model weights, and publishing new `gnm-tracker` releases to npm and PyPI.
 
 > End users do not need to run these steps — prebuilt web assets are already committed under `public/`.
 
@@ -94,8 +94,8 @@ npm pack --dry-run
 Pushing any `v*` git tag triggers [`.github/workflows/publish-npm.yml`](../.github/workflows/publish-npm.yml), which typechecks, builds `dist-lib/`, verifies `gnm-tracker/core` has zero `three` imports, syncs `package.json` to the tag version, and publishes with provenance (`--provenance --access public`; prerelease tags like `v0.3.0-beta.1` publish under `next`):
 
 ```bash
-git tag v0.2.1
-git push origin v0.2.1
+git tag v0.2.2          # the next version; published versions can't be reused
+git push origin v0.2.2
 ```
 
 The workflow signs in with npm Trusted Publishing, so it needs no secret. Set it up once:

@@ -202,7 +202,7 @@ class MainWindow(QMainWindow):
         sb.addWidget(src_box)
 
         # 2. Avatar & Engine
-        cfg_box = QGroupBox("Avatar & TensorRT Engine")
+        cfg_box = QGroupBox("Avatar && TensorRT Engine")  # "&&" shows one "&"
         cfg_lay = QGridLayout(cfg_box)
         cfg_lay.addWidget(QLabel("Avatar:"), 0, 0)
         self.avatar_combo = QComboBox()
@@ -245,7 +245,7 @@ class MainWindow(QMainWindow):
         sb.addWidget(cfg_box)
 
         # 3. Tracking controls
-        ctrl_box = QGroupBox("Tracking & Calibration")
+        ctrl_box = QGroupBox("Tracking && Calibration")
         ctrl_lay = QVBoxLayout(ctrl_box)
         toggles = QHBoxLayout()
         self.chk_mirror = QCheckBox("Mirror")

@@ -69,7 +69,7 @@ uv run gnm-tracker app --avatar gnm
 uv run gnm-tracker app --source video --avatar 2
 ```
 
-![GNM Tracker desktop app running glr_head_large 729-point tracker with Ribbit](https://raw.githubusercontent.com/d-nyamkhuu/gnm-tracker/main/docs/images/native_studio_glr_ribbit.png)
+![GNM Tracker desktop app running glr_head_large: Ribbit sticks its tongue out with the person in the sample video](https://raw.githubusercontent.com/d-nyamkhuu/gnm-tracker/main/docs/images/native_studio_glr_ribbit.png)
 
 Inside the window you can hot-swap **Input Source**, **Avatar** (`Bloop`, `Ribbit`, `Mochi`, `Zorp`, `GNM Head (383-PCA)`, or any `.glb`), and **TensorRT Engine** live, adjust **Smoothing** and **Expr Gain**, click **Zero Pose** to re-center head/eye neutral, or toggle **Use Tracked Identity** when using `GNM Head` with `gmr_head`.
 

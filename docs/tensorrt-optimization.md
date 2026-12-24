@@ -144,7 +144,7 @@ These are recorded values from the original study, measured on the two sample ph
 
 Standard `.glb` avatars compress `gmr_head`'s 383-dim PCA expression vector through Google's `gnm-expression-mapper-v4` MLP into 68 semantic OpenXR channels. Selecting **GNM Head (383-PCA)** (`native/gnm_tracker/app/gnm_head_mesh.py`) bypasses that compression and evaluates Google's official `v4_0/gnm_head.npz` directly (17,821 vertices, 33,788 visible triangles after dropping the opaque outer cornea shell `eye_exteriors` so the real scleras, irises, and pupils render cleanly):
 
-![GNM Head 383-PCA Showcase across Neutral, Sample 01, and Sample 03](images/native_gnm_head_383pca.png)
+![The GNM head at rest, then following two sample photos, with and without the tracked face shape](images/native_gnm_head_383pca.png)
 
 - **Tracked 253-dim Identity:** When enabled with `gmr_head`, blends the predicted head/skin (`170`), eye (`3`), and teeth (`80`) identity coefficients directly into the rest vertices and joint positions so the 3D head matches your facial proportions.
 - **Exact Screen-Space Mirroring:** Negates `X` and flips triangle winding on the posed mesh, mirroring all 383 PCA components, asymmetric snarls, and tongue bends with zero approximation error.

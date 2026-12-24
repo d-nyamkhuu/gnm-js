@@ -5,7 +5,9 @@ Real-time facial, gaze, and tongue tracking powered by [Google GNM v4.0](https:/
 - **Live Browser Demo:** https://d-nyamkhuu.github.io/gnm-tracker/
 - **Direct Turbo 60 FPS Mode:** https://d-nyamkhuu.github.io/gnm-tracker/?mode=turbo
 
-![GNM Tracker Live Tracking with Bloop](docs/images/progress_final_turbo60_bloop.png)
+![GNM Tracker web app in Turbo 60 mode: Bloop copies the raised brows and open mouth in the camera preview](docs/images/progress_final_turbo60_bloop.png)
+
+*Turbo 60 mode following a 30 fps camera feed of the sample clip.*
 
 ---
 
@@ -46,6 +48,10 @@ npm run test:types    # Build the SDK and typecheck a consumer project against i
 ---
 
 ## Use as a TypeScript SDK
+
+```bash
+npm install gnm-tracker three   # leave out three if you only use gnm-tracker/core
+```
 
 `gnm-tracker` ships two ESM entrypoints so you can plug client-side tracking into any 3D app and feed any `<video>`, webcam, WebRTC stream, `<img>`, `<canvas>`, or `ImageBitmap`:
 
@@ -171,7 +177,7 @@ Organized into task-oriented **How-to Guides** and architectural **Explanations*
 
 - **How-to Guides & Reference**
   - [Native TensorRT Desktop App — Setup, Conversion, Run & CLI Reference](native/README.md)
-  - [Asset Regeneration, Avatar Testing & npm Publishing](docs/asset-pipeline.md)
+  - [Asset Regeneration, Avatar Testing & Publishing to npm and PyPI](docs/asset-pipeline.md)
 - **Architecture & Optimization Explanations**
   - [Browser WebGPU (Pure WGSL v5) & iPhone 16 Pro Thermal Analysis](docs/web-architecture.md)
   - [TensorRT 11.5 Conversion, FlashAttention Fusion & SmoothQuant INT8 Ablation](docs/tensorrt-optimization.md)

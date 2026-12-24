@@ -24,7 +24,7 @@ Users can switch with one tap between two complementary client-side engines driv
 
 ## iPhone 16 Pro Benchmarks & Thermal Clamp Analysis
 
-All measurements were recorded on a real **iPhone 16 Pro (Apple A18 Pro, iOS 18.7, Safari 27.2)** using hardware WebGPU `timestamp-query` profiling across 35–60 second sustained runs.
+All measurements were recorded on a real **iPhone 16 Pro (Apple A18 Pro, iOS 18.7, Safari 27.2)** across 35–60 second sustained runs. The WebGPU stages were timed with hardware `timestamp-query`, which can't time the two CPU stages (1 and 6).
 
 ![GNM HQ slows 4x once iOS throttles, while Turbo 60 holds at 8 ms per frame on iPhone 16 Pro](images/iphone16pro_benchmarks.png)
 
@@ -46,7 +46,7 @@ All measurements were recorded on a real **iPhone 16 Pro (Apple A18 Pro, iOS 18.
 ## Visual Progression: Early Prototype vs. Final Release
 
 ### Early Prototype (`LiteRT · WASM`, 1,293 ms/frame)
-First browser milestone proving 729-point GNM inference, 3D Gauss-Newton fitting, and 68-channel OpenXR rig control before WebGPU, Pure WGSL, and stylized characters:
+First browser milestone proving 729-point GNM inference, 3D Gauss-Newton fitting, and 68-channel OpenXR rig control before WebGPU, Pure WGSL, and stylized characters. The project was still called GNM-JS:
 
 ![Early LiteRT WASM Prototype](images/progress_early_litert_wasm.png)
 
