@@ -75,7 +75,7 @@ export const OPENXR_EXPRESSION_NAMES: readonly string[] = [
   'TongueDown',
 ] as const;
 
-export const enum OpenXRIdx {
+export enum OpenXRIdx {
   EYES_CLOSED_L = 12,
   EYES_CLOSED_R = 13,
   EYES_LOOK_DOWN_L = 14,

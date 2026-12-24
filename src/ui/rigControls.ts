@@ -263,7 +263,30 @@ export class OpenXRRigControls {
     this.onManualEdit(this.state);
   }
 
-  syncSlidersFromWeights(weights: Float32Array): void {
+  /** Follows live tracking, so that a manual edit continues from the current pose. */
+  syncFromTracking(pose: ManualRigState): void {
+    this.state.weights.set(pose.weights);
+    this.state.headRotVec.set(pose.headRotVec);
+    this.state.leftEyeRotVec.set(pose.leftEyeRotVec);
+    this.state.rightEyeRotVec.set(pose.rightEyeRotVec);
+  }
+
+  /** Shows the current state in all sliders. */
+  refreshUi(): void {
+    const { weights, headRotVec, leftEyeRotVec, rightEyeRotVec } = this.state;
+    this.syncSlidersFromWeights(weights);
+    const show = (input: HTMLInputElement, label: HTMLElement, rad: number) => {
+      input.value = String(Math.round((rad * 180) / Math.PI));
+      label.textContent = `${input.value}°`;
+    };
+    show(this.headPitchInput, this.headPitchVal, headRotVec[0]);
+    show(this.headYawInput, this.headYawVal, headRotVec[1]);
+    show(this.headRollInput, this.headRollVal, headRotVec[2]);
+    show(this.eyePitchInput, this.eyePitchVal, 0.5 * (leftEyeRotVec[0] + rightEyeRotVec[0]));
+    show(this.eyeYawInput, this.eyeYawVal, 0.5 * (leftEyeRotVec[1] + rightEyeRotVec[1]));
+  }
+
+  private syncSlidersFromWeights(weights: Float32Array): void {
     for (let i = 0; i < 68; i++) {
       const v = weights[i];
       this.sliders[i].value = v.toFixed(2);

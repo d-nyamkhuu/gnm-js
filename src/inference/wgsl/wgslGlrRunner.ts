@@ -90,7 +90,7 @@ function decodeGlrRawOutputs(
  * `glr_head_small` v4.0 (448x448 -> 729 facial + iris + tongue landmarks).
  *
  * Pre-allocates all weight buffers, 6 graph-colored activation buffers (~26.5 MB),
- * all uniform slices, and all 131 GPUBindGroups ONCE at startup. Every frame executes
+ * all uniform slices, and every GPUBindGroup (about 130) ONCE at startup. Every frame executes
  * inside ONE GPUCommandEncoder + ONE GPUComputePassEncoder + ONE queue.submit with
  * zero per-frame allocations and zero WASM/ORT runtime overhead.
  */
@@ -117,6 +117,7 @@ export class WgslGlrSession {
   private readonly outVars = new Float32Array(GLR_LANDMARKS);
   private inFlight: Promise<unknown> = Promise.resolve();
   private disposed = false;
+  private lostReason: string | null = null;
 
   private constructor(
     device: GPUDevice,
@@ -150,6 +151,14 @@ export class WgslGlrSession {
     this.dummyWriteBuf = dummyWriteBuf;
     this.dispatches = dispatches;
     this.dispatchCount = dispatches.length;
+    void device.lost.then((info) => {
+      this.lostReason = info.message || info.reason || 'unknown reason';
+    });
+  }
+
+  private assertUsable(): void {
+    if (this.disposed) throw new Error('WgslGlrSession disposed');
+    if (this.lostReason !== null) throw new Error(`WebGPU device lost: ${this.lostReason}`);
   }
 
   static async create(
@@ -180,7 +189,41 @@ export class WgslGlrSession {
       });
       ownsDevice = true;
     }
+    // Everything allocated on the way is released if a step fails, because an
+    // external device outlives this session.
+    const created: { destroy(): void }[] = [];
     device.pushErrorScope('validation');
+    let session: WgslGlrSession | null = null;
+    let failure: unknown = null;
+    try {
+      session = await WgslGlrSession.build(device, ownsDevice, plan, weightsBytes, created);
+    } catch (err) {
+      failure = err;
+    }
+    // Pop in every case: an open scope would swallow the host renderer's errors.
+    const validationErr = await device.popErrorScope().catch(() => null);
+    if (validationErr) failure ??= new Error(`WGSL validation error: ${validationErr.message}`);
+    if (!session || failure) {
+      for (const resource of created) resource.destroy();
+      if (ownsDevice) device.destroy();
+      throw failure;
+    }
+    return session;
+  }
+
+  private static async build(
+    device: GPUDevice,
+    ownsDevice: boolean,
+    plan: WgslModelPlan,
+    weightsBytes: Uint8Array,
+    created: { destroy(): void }[]
+  ): Promise<WgslGlrSession> {
+    const makeBuffer = (descriptor: GPUBufferDescriptor): GPUBuffer => {
+      const buffer = device.createBuffer(descriptor);
+      created.push(buffer);
+      return buffer;
+    };
+
 
     // Compile all WGSL compute pipelines in parallel once
     const makePipeline = async (label: string, code: string) => {
@@ -253,7 +296,7 @@ export class WgslGlrSession {
 
     // Upload immutable FP16/FP32 weight blob into ONE storage GPUBuffer
     const weightsAlignedLen = Math.ceil(weightsBytes.byteLength / 4) * 4;
-    const weightsBuf = device.createBuffer({
+    const weightsBuf = makeBuffer({
       label: 'glr_weights',
       size: weightsAlignedLen,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
@@ -270,7 +313,7 @@ export class WgslGlrSession {
     const fusedMidSlot = canFuseStem ? Number(plan.ops[1].out) : -1;
     const actBufs = plan.activationSlots.map((bytes, idx) => {
       const allocBytes = idx === fusedMidSlot ? Math.min(bytes, 8 * 1024 * 1024) : bytes;
-      return device.createBuffer({
+      return makeBuffer({
         label: `glr_act_${idx}`,
         size: Math.max(64, Math.ceil(allocBytes / 16) * 16),
         usage: GPUBufferUsage.STORAGE,
@@ -286,34 +329,35 @@ export class WgslGlrSession {
         GPUTextureUsage.COPY_DST |
         GPUTextureUsage.RENDER_ATTACHMENT,
     });
+    created.push(rgbaInTex);
     const rgbaInView = rgbaInTex.createView();
 
-    const rawCoordsBuf = device.createBuffer({
+    const rawCoordsBuf = makeBuffer({
       label: 'glr_raw_coords',
       size: COORDS_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     });
-    const rawVarsBuf = device.createBuffer({
+    const rawVarsBuf = makeBuffer({
       label: 'glr_raw_vars',
       size: VARS_BYTES,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     });
-    const readCoordsBuf = device.createBuffer({
+    const readCoordsBuf = makeBuffer({
       label: 'glr_read_coords',
       size: COORDS_BYTES,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     });
-    const readVarsBuf = device.createBuffer({
+    const readVarsBuf = makeBuffer({
       label: 'glr_read_vars',
       size: VARS_BYTES,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     });
-    const dummyReadBuf = device.createBuffer({
+    const dummyReadBuf = makeBuffer({
       label: 'glr_dummy_read',
       size: 64,
       usage: GPUBufferUsage.STORAGE,
     });
-    const dummyWriteBuf = device.createBuffer({
+    const dummyWriteBuf = makeBuffer({
       label: 'glr_dummy_write',
       size: 64,
       usage: GPUBufferUsage.STORAGE,
@@ -324,7 +368,7 @@ export class WgslGlrSession {
     const u32View = new Uint32Array(uniformStaging);
     const f32View = new Float32Array(uniformStaging);
 
-    const uniformsBuf = device.createBuffer({
+    const uniformsBuf = makeBuffer({
       label: 'glr_uniforms',
       size: uniformStaging.byteLength,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -677,14 +721,8 @@ export class WgslGlrSession {
       }
     }
 
-    // Upload all 131 immutable uniforms in a single writeBuffer
+    // Upload all immutable uniforms in a single writeBuffer
     device.queue.writeBuffer(uniformsBuf, 0, uniformStaging);
-
-    const validationErr = await device.popErrorScope();
-    if (validationErr) {
-      if (ownsDevice) device.destroy();
-      throw new Error(`WGSL validation error: ${validationErr.message}`);
-    }
 
     return new WgslGlrSession(
       device,
@@ -734,9 +772,7 @@ export class WgslGlrSession {
   private async runCanvasGpuImpl(
     canvas: HTMLCanvasElement
   ): Promise<{ coords: Float32Array; vars: Float32Array }> {
-    if (this.disposed) {
-      throw new Error('WgslGlrSession disposed');
-    }
+    this.assertUsable();
     if (!this.copyExternalFailed) {
       try {
         this.device.queue.copyExternalImageToTexture(
@@ -759,9 +795,7 @@ export class WgslGlrSession {
   private async runRgbaGpuImpl(
     rgba: Uint8ClampedArray
   ): Promise<{ coords: Float32Array; vars: Float32Array }> {
-    if (this.disposed) {
-      throw new Error('WgslGlrSession disposed');
-    }
+    this.assertUsable();
     if (rgba.byteLength < this.rgbaBytes) {
       throw new Error(`RGBA buffer too small: ${rgba.byteLength} < ${this.rgbaBytes}`);
     }

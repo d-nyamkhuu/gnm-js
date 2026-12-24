@@ -5,102 +5,51 @@ TensorRT 11.5 FlashAttention ONNX models (`gmr_head` & `glr_head_large`).
 
 Phase 1 (--calibrate):
   Attaches `ReduceMax(Abs(x), axes=[0, 1])` outputs for every unique FC MatMul
-  input tensor, compiles a temporary TRT FP16 engine, runs ~96 diverse frames on
-  the RTX 3050 in a few seconds, and saves per-channel activation absmax stats
-  to `calib_stats.npz` (reusable for instant alpha/sensitivity tuning!).
+  input tensor, compiles a temporary TRT FP16 engine, runs 96 frames on the GPU
+  and saves per-channel activation absmax stats to `calib_stats.npz` (reusable
+  for alpha/sensitivity tuning). The frames never include the held-out ones that
+  accuracy is measured on; see `sample_frames.py`.
 
 Phase 2 (--build):
   Applies exact SmoothQuant migration:
       s_j = (max|X_j|^alpha) / (max|W_{j,:}|^(1-alpha))
   - Folds `1/s` directly into `LayerNormalization` (gamma, beta) when possible
-    (zero extra ops!); otherwise inserts a lightweight `Mul(x, 1/s)`.
+    (zero extra ops); otherwise inserts a lightweight `Mul(x, 1/s)`.
   - Pre-quantizes weights to per-channel symmetric `INT8` (axis=1) in FP32.
   - Emits explicit `QuantizeLinear`/`DequantizeLinear` (symmetric `QInt8`)
     for selected FC MatMuls while keeping FlashAttention, LayerNorm, Softmax,
     GELU, Conv, and the final regression/decode heads in FP16/FP32.
-  - Compiles to a TensorRT 11.5 strongly-typed `.engine` and benchmarks
-    accuracy vs. `tflite_ref.npz`, latency/FPS, and VRAM!
+  - Compiles a TensorRT 11.5 strongly-typed `.engine`, then compares it with the
+    FP32 TFLite model on the held-out frames and exits with status 1 if an error
+    is above its limit. For latency and memory, use `benchmark_gmr.py`.
+
+`--calibrate` alone only refreshes the stats. `--build` recalibrates by itself if the
+stats are missing or were made from a different model, frame set or frame count.
 """
 
 from __future__ import annotations
 
 import argparse
 import collections
-import os
-import sys
+import hashlib
 import time
 from pathlib import Path
 
-import cv2
 import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
-
-
-def collect_calib_frames(roi_size: int, padding_mode: str, max_frames: int = 96) -> list[np.ndarray]:
-    """Diverse RGB uint8 crops from clip_01.mp4 + image_01.jpg + image_03.jpg."""
-    raw_crops: list[np.ndarray] = []
-    border = cv2.BORDER_CONSTANT if padding_mode == "constant" else cv2.BORDER_REPLICATE
-
-    def crop_sq(rgb: np.ndarray, scale: float, y_frac: float = 0.5) -> np.ndarray:
-        h, w = rgb.shape[:2]
-        side = int(min(h, w) * scale)
-        x0 = (w - side) // 2
-        y0 = int((h - side) * y_frac)
-        x1, y1 = x0 + side, y0 + side
-        pl, pt, pr, pb = max(0, -x0), max(0, -y0), max(0, x1 - w), max(0, y1 - h)
-        patch = rgb[max(0, y0) : min(h, y1), max(0, x0) : min(w, x1)]
-        if pl or pt or pr or pb:
-            patch = cv2.copyMakeBorder(patch, pt, pb, pl, pr, border)
-        return cv2.resize(patch, (roi_size, roi_size), interpolation=cv2.INTER_LINEAR)
-
-    for p in (Path("public/samples/image_01.jpg"), Path("public/samples/image_03.jpg")):
-        if not p.exists():
-            continue
-        bgr = cv2.imread(str(p))
-        if bgr is None:
-            continue
-        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-        for s in (1.15, 1.0, 0.88, 0.78):
-            c = crop_sq(rgb, s)
-            raw_crops.append(c)
-            raw_crops.append(cv2.flip(c, 1))
-
-    vid_path = Path("public/samples/clip_01.mp4")
-    if vid_path.exists():
-        cap = cv2.VideoCapture(str(vid_path))
-        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        for idx in range(total):
-            ok, bgr = cap.read()
-            if not ok:
-                break
-            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-            yf = 0.25 if idx % 3 == 0 else (0.5 if idx % 3 == 1 else 0.7)
-            c = crop_sq(rgb, 1.0 if idx % 2 == 0 else 0.9, y_frac=yf)
-            raw_crops.append(c)
-            if idx % 3 == 0:
-                raw_crops.append(cv2.flip(c, 1))
-        cap.release()
-
-    if not raw_crops:
-        raise RuntimeError("No calibration media under public/samples/")
-    if len(raw_crops) > max_frames:
-        idxs = np.linspace(0, len(raw_crops) - 1, max_frames, dtype=int)
-        selected = [raw_crops[i] for i in idxs]
-    else:
-        selected = raw_crops
-
-    rng = np.random.default_rng(123)
-    out: list[np.ndarray] = []
-    for i, c in enumerate(selected):
-        if i % 4 == 3:
-            c = np.clip(c.astype(np.float32) * float(rng.uniform(0.85, 1.15)) + float(rng.uniform(-12, 12)), 0, 255).astype(np.uint8)
-        out.append(np.ascontiguousarray(c[None, ...], dtype=np.uint8))
-    return out
+from _common import (
+    default_cache_root,
+    invalidate,
+    is_fresh,
+    mark_fresh,
+    save_onnx_external,
+    serialize_trt_engine,
+)
+from evaluate_accuracy import SPECS, add_check_args, build_checked_engine
+from sample_frames import collect_calib_frames
+from trt_runner import TrtRunner
 
 
 def identify_quantizable_fcs(model: onnx.ModelProto, min_cols: int = 64) -> tuple[list[int], dict[str, list[int]]]:
@@ -128,34 +77,7 @@ def identify_quantizable_fcs(model: onnx.ModelProto, min_cols: int = 64) -> tupl
     return fc_indices, dict(by_input)
 
 
-def save_onnx_ext(model: onnx.ModelProto, onnx_path: Path) -> None:
-    data_name = onnx_path.name + ".data"
-    data_path = onnx_path.parent / data_name
-    if data_path.exists():
-        data_path.unlink()
-    onnx.save_model(
-        model,
-        str(onnx_path),
-        save_as_external_data=True,
-        all_tensors_to_one_file=True,
-        location=data_name,
-        size_threshold=1024,
-        convert_attribute=False,
-    )
-
-
-def run_gpu_calibration(
-    flash_onnx: Path,
-    stats_path: Path,
-    roi_size: int,
-    padding_mode: str,
-    input_name: str,
-    num_frames: int = 96,
-    workspace_mb: int = 1280,
-) -> None:
-    import tensorrt as trt
-    from cuda.bindings import runtime as cudart
-
+def run_gpu_calibration(flash_onnx: Path, stats_path: Path, frames: list[np.ndarray], workspace_mb: int) -> None:
     print(f"=== GPU Per-Channel Calibration: {flash_onnx.name} ===")
     model = onnx.load(str(flash_onnx), load_external_data=True)
     fc_indices, by_input = identify_quantizable_fcs(model)
@@ -209,89 +131,33 @@ def run_gpu_calibration(
     cal_model.ir_version = model.ir_version
 
     tmp_onnx = stats_path.parent / "_tmp_calib.onnx"
-    save_onnx_ext(cal_model, tmp_onnx)
-    del model, cal_model
-
     t0 = time.perf_counter()
-    print("  Building temporary TRT calibration engine...")
-    logger = trt.Logger(trt.Logger.WARNING)
-    builder = trt.Builder(logger)
-    net = builder.create_network(0)
-    parser = trt.OnnxParser(net, logger)
-    if not parser.parse_from_file(str(tmp_onnx)):
-        errs = [str(parser.get_error(i)) for i in range(parser.num_errors)]
-        raise RuntimeError("Calib parse failed:\n" + "\n".join(errs))
-    cfg = builder.create_builder_config()
-    cfg.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, workspace_mb * 1024 * 1024)
-    ser = builder.build_serialized_network(net, cfg)
-    if ser is None:
-        raise RuntimeError("Failed to build temporary calibration engine")
+    try:
+        save_onnx_external(cal_model, tmp_onnx)
+        del model, cal_model
+        print("  Building temporary TRT calibration engine...")
+        ser = serialize_trt_engine(tmp_onnx, workspace_mb)
+    finally:
+        for tmp in (tmp_onnx, tmp_onnx.with_name(tmp_onnx.name + ".data")):
+            tmp.unlink(missing_ok=True)
     print(f"  Calib engine built in {time.perf_counter() - t0:.1f}s")
-    del parser, net, cfg, builder
-
-    # Remove tmp ONNX right away to save disk (best-effort on Windows)
-    for tmp_f in (tmp_onnx, stats_path.parent / "_tmp_calib.onnx.data"):
-        try:
-            tmp_f.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-    from _common import check_cuda
-
-    # Execute on RTX 3050 across calibration frames
-    frames = collect_calib_frames(roi_size, padding_mode, max_frames=num_frames)
-    runtime = trt.Runtime(logger)
-    engine = runtime.deserialize_cuda_engine(ser)
-    ctx = engine.create_execution_context()
-    err, stream = cudart.cudaStreamCreate()
-    check_cuda(err, "cudaStreamCreate")
-
-    io = {}
-    ptrs = []
-    for i in range(engine.num_io_tensors):
-        nm = engine.get_tensor_name(i)
-        sh = tuple(int(d) for d in engine.get_tensor_shape(nm))
-        dt = np.dtype(trt.nptype(engine.get_tensor_dtype(nm)))
-        hb = np.empty(sh, dtype=dt)
-        err, dp = cudart.cudaMalloc(hb.nbytes)
-        check_cuda(err, f"cudaMalloc({nm})")
-        ctx.set_tensor_address(nm, dp)
-        io[nm] = (dp, hb, engine.get_tensor_mode(nm))
-        ptrs.append(dp)
 
     per_tensor_frames: dict[str, list[np.ndarray]] = {tname: [] for tname in unique_inputs}
     per_out_max: dict[str, float] = {oname: 0.0 for oname in fc_out_names}
-
-    t_run = time.perf_counter()
-    dev_in, host_in, _ = io[input_name]
-    for fr in frames:
-        np.copyto(host_in, fr)
-        check_cuda(cudart.cudaMemcpyAsync(dev_in, host_in.ctypes.data, host_in.nbytes, cudart.cudaMemcpyKind.cudaMemcpyHostToDevice, stream), "H2D")
-        if not ctx.execute_async_v3(stream):
-            raise RuntimeError("Calib execute_async_v3 failed")
-        for out_nm in safe_map:
-            dp, hb, _ = io[out_nm]
-            check_cuda(cudart.cudaMemcpyAsync(hb.ctypes.data, dp, hb.nbytes, cudart.cudaMemcpyKind.cudaMemcpyDeviceToHost, stream), f"D2H({out_nm})")
-        for out_nm in out_safe_map:
-            dp, hb, _ = io[out_nm]
-            check_cuda(cudart.cudaMemcpyAsync(hb.ctypes.data, dp, hb.nbytes, cudart.cudaMemcpyKind.cudaMemcpyDeviceToHost, stream), f"D2H({out_nm})")
-        check_cuda(cudart.cudaStreamSynchronize(stream), "cudaStreamSynchronize")
-        for out_nm, tname in safe_map.items():
-            arr = io[out_nm][1].astype(np.float32)
-            arr = np.nan_to_num(arr, nan=0.0, posinf=65504.0, neginf=0.0)
-            per_tensor_frames[tname].append(arr)
-        for out_nm, oname in out_safe_map.items():
-            val = float(io[out_nm][1].astype(np.float32))
-            if np.isfinite(val):
-                per_out_max[oname] = max(per_out_max[oname], min(val, 65000.0))
-
-    print(f"  Ran {len(frames)} frames on RTX 3050 in {time.perf_counter() - t_run:.2f}s!")
-
-    # Cleanup CUDA
-    for p in ptrs:
-        cudart.cudaFree(p)
-    cudart.cudaStreamDestroy(stream)
-    del ctx, engine, runtime
+    with TrtRunner(ser) as runner:
+        t0 = time.perf_counter()
+        for frame in frames:
+            out = runner.infer(frame)
+            for out_nm, tname in safe_map.items():
+                per_tensor_frames[tname].append(
+                    np.nan_to_num(out[out_nm].astype(np.float32), nan=0.0, posinf=65504.0, neginf=0.0)
+                )
+            for out_nm, oname in out_safe_map.items():
+                val = float(out[out_nm].astype(np.float32))
+                if not np.isfinite(val):
+                    raise RuntimeError(f"FP16 overflow while calibrating: {oname} is not finite")
+                per_out_max[oname] = max(per_out_max[oname], val)
+        print(f"  Ran {len(frames)} calibration frames in {time.perf_counter() - t0:.2f}s")
 
     # Save absmax AND 99th-percentile per-channel max across frames
     dump: dict[str, np.ndarray] = {}
@@ -313,22 +179,18 @@ def run_gpu_calibration(
         print(f"    ratio={ratio:7.1f}x  max={mx:8.2f}  {tn}")
 
 
-def build_smoothquant_engine(
+def write_smoothquant_onnx(
     flash_onnx: Path,
     stats_path: Path,
     out_onnx: Path,
-    out_engine: Path,
     alpha: float = 0.5,
     skip_gelu_fc2: bool = False,
     skip_o_proj: bool = False,
     max_outlier_skip: float = 0.0,
     use_p99: bool = False,
-    workspace_mb: int = 1280,
 ) -> None:
-    import tensorrt as trt
-
     print(
-        f"\n=== Building SmoothQuant INT8 Q/DQ ({flash_onnx.name} -> {out_engine.name}) ===\n"
+        f"\n=== Building SmoothQuant INT8 Q/DQ ({flash_onnx.name} -> {out_onnx.name}) ===\n"
         f"  alpha={alpha} skip_gelu_fc2={skip_gelu_fc2} skip_o_proj={skip_o_proj} "
         f"max_outlier_skip={max_outlier_skip} use_p99={use_p99}"
     )
@@ -536,36 +398,20 @@ def build_smoothquant_engine(
     out_model = helper.make_model(g, producer_name="gnm-native-smoothquant", opset_imports=list(model.opset_import))
     out_model.ir_version = model.ir_version
 
-    save_onnx_ext(out_model, out_onnx)
-    data_sz = (out_onnx.parent / (out_onnx.name + ".data")).stat().st_size / 1e6
-    print(f"  Saved {out_onnx.name} + external data ({data_sz:.1f} MB)")
+    save_onnx_external(out_model, out_onnx)
     del model, out_model
-
-    # Build TensorRT 11.5 strongly-typed engine
-    print(f"  Compiling TensorRT 11.5 engine -> {out_engine.name} (workspace={workspace_mb} MiB)...")
-    t0 = time.perf_counter()
-    logger = trt.Logger(trt.Logger.WARNING)
-    builder = trt.Builder(logger)
-    net = builder.create_network(0)
-    parser = trt.OnnxParser(net, logger)
-    if not parser.parse_from_file(str(out_onnx)):
-        errs = [str(parser.get_error(i)) for i in range(parser.num_errors)]
-        raise RuntimeError("TRT ONNX parse failed:\n" + "\n".join(errs))
-    cfg = builder.create_builder_config()
-    cfg.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, workspace_mb * 1024 * 1024)
-    ser = builder.build_serialized_network(net, cfg)
-    if ser is None:
-        raise RuntimeError("TensorRT build failed")
-    out_engine.write_bytes(ser)
-    print(f"  Built {out_engine.name} in {time.perf_counter() - t0:.1f}s ({out_engine.stat().st_size / (1024 * 1024):.2f} MB)")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--model", choices=["gmr", "glr"], required=True)
-    parser.add_argument("--calibrate", action="store_true")
-    parser.add_argument("--build", action="store_true")
+    parser = argparse.ArgumentParser(description="Build a SmoothQuant INT8 TensorRT engine")
+    parser.add_argument("--model", choices=sorted(SPECS), required=True)
+    parser.add_argument("--calibrate", action="store_true", help="Always recalibrate")
+    parser.add_argument("--build", action="store_true", help="Build and check the engine (default action)")
+    parser.add_argument("--cache-dir", type=Path, help="Folder with the FP16 FlashAttention ONNX")
     parser.add_argument("--num-frames", type=int, default=96)
+    parser.add_argument(
+        "--calib-media", type=Path, nargs="*", default=[], help="Extra photos or videos of faces to calibrate on"
+    )
     parser.add_argument("--alpha", type=float, default=0.5)
     parser.add_argument("--skip-gelu-fc2", action="store_true")
     parser.add_argument("--skip-o-proj", action="store_true")
@@ -573,46 +419,42 @@ def main() -> None:
     parser.add_argument("--use-p99", action="store_true")
     parser.add_argument("--workspace-mb", type=int, default=1280)
     parser.add_argument("--tag", default="sq_int8")
+    add_check_args(parser)
     args = parser.parse_args()
 
-    from _common import default_cache_root
-
-    root = default_cache_root()
-    if args.model == "gmr":
-        d = root / "gmr_head"
-        flash_onnx = d / "gmr_head_fp16_flash.onnx"
-        roi_size, pad_mode, in_name = 252, "replicate", "color_image"
-        prefix = "gmr_head"
-    else:
-        d = root / "glr_head_large"
-        flash_onnx = d / "glr_head_large_fp16_flash.onnx"
-        roi_size, pad_mode, in_name = 448, "constant", "image"
-        prefix = "glr_head_large"
-
+    spec = SPECS[args.model]
+    d: Path = args.cache_dir or default_cache_root() / spec.cache_name
+    flash_onnx = d / f"{spec.cache_name}_fp16_flash.onnx"
+    if not flash_onnx.exists():
+        raise SystemExit(f"Missing {flash_onnx}; run fuse_flash_attention.py first.")
     stats_path = d / "calib_stats.npz"
-    out_onnx = d / f"{prefix}_{args.tag}.onnx"
-    out_engine = d / f"{prefix}_{args.tag}.engine"
+    out_onnx = d / f"{spec.cache_name}_{args.tag}.onnx"
+    out_engine = d / f"{spec.cache_name}_{args.tag}.engine"
 
     if not args.calibrate and not args.build:
-        print("Neither --calibrate nor --build specified; defaulting to --build.")
         args.build = True
 
-    if args.calibrate or not stats_path.exists():
-        run_gpu_calibration(flash_onnx, stats_path, roi_size, pad_mode, in_name, num_frames=args.num_frames, workspace_mb=args.workspace_mb)
+    frames = collect_calib_frames(spec.roi_size, args.num_frames, args.calib_media)
+    settings = {"frames_sha256": hashlib.sha256(np.concatenate(frames).tobytes()).hexdigest()}
+    if args.calibrate or not is_fresh(stats_path, [flash_onnx], settings):
+        if stats_path.exists() and not args.calibrate:
+            print(f"{stats_path.name} was made from another model or frame set; calibrating again.")
+        invalidate(stats_path)
+        run_gpu_calibration(flash_onnx, stats_path, frames, args.workspace_mb)
+        mark_fresh(stats_path, [flash_onnx], settings)
 
     if args.build:
-        build_smoothquant_engine(
+        write_smoothquant_onnx(
             flash_onnx,
             stats_path,
             out_onnx,
-            out_engine,
             alpha=args.alpha,
             skip_gelu_fc2=args.skip_gelu_fc2,
             skip_o_proj=args.skip_o_proj,
             max_outlier_skip=args.max_outlier_skip,
             use_p99=args.use_p99,
-            workspace_mb=args.workspace_mb,
         )
+        build_checked_engine(out_onnx, out_engine, args.model, "int8", d, args.workspace_mb, args)
 
 
 if __name__ == "__main__":

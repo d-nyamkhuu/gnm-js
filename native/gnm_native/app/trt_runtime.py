@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 from pathlib import Path
 
@@ -10,16 +9,7 @@ import numpy as np
 import tensorrt as trt
 from cuda.bindings import runtime as cudart
 
-
-def default_cache_root() -> Path:
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        return Path(local_app_data) / "gnm-native-cache"
-    return Path.home() / ".cache" / "gnm-native-cache"
-
-
-def default_mapper_path() -> Path:
-    return default_cache_root() / "openxr_mapper" / "model.tflite"
+from .paths import default_cache_root, default_mapper_path  # noqa: F401  (re-exported)
 
 
 def check_cuda(res, ctx: str) -> None:

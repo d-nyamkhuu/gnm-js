@@ -148,6 +148,7 @@ export class MediaPipeTurboTracker {
   public readonly shortBadgeLabel: string;
 
   private lastTimestampMs = 0;
+  private runningMode: 'VIDEO' | 'IMAGE' = 'VIDEO';
 
   private readonly rawWeights = new Float32Array(68);
   private readonly smoothedWeights = new Float32Array(68);
@@ -164,6 +165,9 @@ export class MediaPipeTurboTracker {
 
   private readonly leftEyeRotVec = new Float32Array(3);
   private readonly rightEyeRotVec = new Float32Array(3);
+  /** Gaze before the neutral offset is subtracted, so Zero Pose can be pressed repeatedly. */
+  private readonly rawLeftEye = new Float32Array(3);
+  private readonly rawRightEye = new Float32Array(3);
   private readonly neutralLeftEye = new Float32Array(3);
   private readonly neutralRightEye = new Float32Array(3);
 
@@ -237,6 +241,16 @@ export class MediaPipeTurboTracker {
     }
   }
 
+  /**
+   * Selects independent photos (`IMAGE`) or a tracked stream (`VIDEO`). In `VIDEO` mode the
+   * landmarker starts from the previous frame's face, which would carry over between photos.
+   */
+  async setRunningMode(mode: 'VIDEO' | 'IMAGE'): Promise<void> {
+    if (mode === this.runningMode) return;
+    await this.landmarker.setOptions({ runningMode: mode });
+    this.runningMode = mode;
+  }
+
   resetTracking(): void {
     this.hasSmoothedWeights = false;
     this.hasSmoothedHead = false;
@@ -255,8 +269,8 @@ export class MediaPipeTurboTracker {
     this.neutralHeadRotInv[6] = r[2];
     this.neutralHeadRotInv[7] = r[5];
     this.neutralHeadRotInv[8] = r[8];
-    this.neutralLeftEye.set(this.leftEyeRotVec);
-    this.neutralRightEye.set(this.rightEyeRotVec);
+    this.neutralLeftEye.set(this.rawLeftEye);
+    this.neutralRightEye.set(this.rawRightEye);
     this.hasNeutralRef = true;
     this.smoothedHeadRotVec.fill(0);
     this.hasSmoothedHead = false;
@@ -276,23 +290,14 @@ export class MediaPipeTurboTracker {
     opts: MediaPipeRunOptions
   ): MediaPipePrediction {
     const t0 = performance.now();
-    const ts = Math.max(this.lastTimestampMs + 1, Math.round(t0));
-    this.lastTimestampMs = ts;
-
+    // A failure here is an engine error, not a missing face, so it is left to the caller.
     let result: FaceLandmarkerResult;
-    try {
+    if (this.runningMode === 'IMAGE') {
+      result = this.landmarker.detect(source);
+    } else {
+      const ts = Math.max(this.lastTimestampMs + 1, Math.round(t0));
+      this.lastTimestampMs = ts;
       result = this.landmarker.detectForVideo(source, ts);
-    } catch {
-      return {
-        valid: false,
-        openxrWeights: this.smoothedWeights,
-        headRotVec: this.headRotVec,
-        leftEyeRotVec: this.leftEyeRotVec,
-        rightEyeRotVec: this.rightEyeRotVec,
-        imageCoords: this.imageCoords,
-        landmarkCount: 0,
-        inferenceMs: performance.now() - t0,
-      };
     }
 
     const landmarks = result.faceLandmarks?.[0];
@@ -382,12 +387,15 @@ export class MediaPipeTurboTracker {
     const rawRy = eyeLookInR * 0.48 - eyeLookOutR * 0.52;
 
     // 80/20 binocular coupling matching Google's openxr_avatar.py
-    this.leftEyeRotVec[0] = 0.8 * rawLx + 0.2 * rawRx - (this.hasNeutralRef ? this.neutralLeftEye[0] : 0);
-    this.leftEyeRotVec[1] = 0.8 * rawLy + 0.2 * rawRy - (this.hasNeutralRef ? this.neutralLeftEye[1] : 0);
-    this.leftEyeRotVec[2] = 0;
-    this.rightEyeRotVec[0] = 0.8 * rawRx + 0.2 * rawLx - (this.hasNeutralRef ? this.neutralRightEye[0] : 0);
-    this.rightEyeRotVec[1] = 0.8 * rawRy + 0.2 * rawLy - (this.hasNeutralRef ? this.neutralRightEye[1] : 0);
-    this.rightEyeRotVec[2] = 0;
+    this.rawLeftEye[0] = 0.8 * rawLx + 0.2 * rawRx;
+    this.rawLeftEye[1] = 0.8 * rawLy + 0.2 * rawRy;
+    this.rawRightEye[0] = 0.8 * rawRx + 0.2 * rawLx;
+    this.rawRightEye[1] = 0.8 * rawRy + 0.2 * rawLy;
+    // The neutral vectors stay zero until Zero Pose is used.
+    for (let i = 0; i < 3; i++) {
+      this.leftEyeRotVec[i] = this.rawLeftEye[i] - this.neutralLeftEye[i];
+      this.rightEyeRotVec[i] = this.rawRightEye[i] - this.neutralRightEye[i];
+    }
 
     // 4. Extract 3D head rotation from facialTransformationMatrix (right-handed Y-up +Z toward camera)
     if (matrix && matrix.data && matrix.data.length >= 16) {

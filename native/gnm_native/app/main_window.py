@@ -8,6 +8,7 @@ import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -131,6 +132,7 @@ class MainWindow(QMainWindow):
         ]
         self._last_packet: TrackingPacket | None = None
         self._smoke_test_sec = smoke_test_sec
+        self._closing = False
 
         # Central layout: 3D viewport + right control sidebar
         central = QWidget()
@@ -146,6 +148,8 @@ class MainWindow(QMainWindow):
         vp_lay.setSpacing(4)
 
         self.viewport = AvatarGLWidget(initial_avatar)
+        self.viewport.avatar_loaded.connect(self._on_avatar_loaded)
+        self.viewport.avatar_failed.connect(self._on_avatar_failed)
         self.viewport_container = QFrame()
         self.viewport_container.setStyleSheet("QFrame { border: 1px solid #262c36; border-radius: 8px; }")
         vc_lay = QVBoxLayout(self.viewport_container)
@@ -165,7 +169,14 @@ class MainWindow(QMainWindow):
 
         self.status_label = QLabel("Initializing…")
         self.status_label.setObjectName("status")
-        vp_lay.addWidget(self.status_label)
+        self.status_label.setWordWrap(True)
+        self.btn_retry = QPushButton("Retry")
+        self.btn_retry.setVisible(False)
+        self.btn_retry.clicked.connect(self._on_retry)
+        status_row = QHBoxLayout()
+        status_row.addWidget(self.status_label, 1)
+        status_row.addWidget(self.btn_retry)
+        vp_lay.addLayout(status_row)
         root_lay.addWidget(vp_wrap, 1)
 
         # Right sidebar
@@ -344,12 +355,13 @@ class MainWindow(QMainWindow):
         self.worker = TrackerWorker(
             engine_path=initial_engine,
             source=initial_source,
-            gnm_data_dir=repo_root / "public/data",
         )
         self.worker.frame_ready.connect(self._on_frame_ready)
         self.worker.preview_ready.connect(self._on_preview_ready)
-        self.worker.status_changed.connect(self.status_label.setText)
-        self.worker.error_occurred.connect(lambda msg: self.status_label.setText(f"ERROR: {msg}"))
+        self.worker.status_changed.connect(self._on_status)
+        self.worker.error_occurred.connect(self._on_error)
+        self.worker.engine_active.connect(self._on_engine_active)
+        self.worker.source_active.connect(self._on_source_active)
         self.worker.start()
 
         # Telemetry refresh timer (~10 Hz)
@@ -397,11 +409,57 @@ class MainWindow(QMainWindow):
         self._last_src_idx = self.src_combo.currentIndex()
         self.worker.request_source(data)
 
+    def _on_status(self, text: str) -> None:
+        self.status_label.setText(text)
+        self.btn_retry.setVisible(False)
+
+    def _on_error(self, msg: str) -> None:
+        self.status_label.setText(f"ERROR: {msg}")
+        self.btn_retry.setVisible(True)
+
+    def _on_retry(self) -> None:
+        self.btn_retry.setVisible(False)
+        self.worker.request_retry()
+
+    @staticmethod
+    def _show_combo_item(combo: QComboBox, index: int) -> None:
+        """Select an item to match what is really active, without triggering a new request."""
+        if index >= 0:
+            combo.blockSignals(True)
+            combo.setCurrentIndex(index)
+            combo.blockSignals(False)
+
+    def _on_engine_active(self, path: str) -> None:
+        # With no engine loaded, the selection stays on the one that Retry will load.
+        for i in range(self.engine_combo.count() if path else 0):
+            if Path(self.engine_combo.itemData(i)).resolve() == Path(path).resolve():
+                self._show_combo_item(self.engine_combo, i)
+                return
+
+    def _on_source_active(self, src: str | int | None) -> None:
+        for i in range(self.src_combo.count() if src is not None else 0):
+            data = self.src_combo.itemData(i)
+            if type(data) is type(src) and data == src:
+                self._show_combo_item(self.src_combo, i)
+                self._last_src_idx = i
+                return
+
+    def _on_avatar_loaded(self, path: str, notes: str) -> None:
+        self._last_avatar_idx = self.avatar_combo.currentIndex()
+        self.chk_identity.setEnabled(path.lower().endswith(".npz"))
+        if notes:
+            self.status_label.setText(f"{Path(path).name}: {notes}")
+        # A photo is processed once, so a newly loaded avatar needs its result again.
+        if self._last_packet is not None:
+            self.viewport.apply_tracking_packet(self._last_packet)
+
+    def _on_avatar_failed(self, path: str, reason: str) -> None:
+        self.status_label.setText(f"ERROR: Could not load {Path(path).name}: {reason}")
+        self._show_combo_item(self.avatar_combo, self._last_avatar_idx)
+
     def _on_avatar_changed(self) -> None:
         data = self.avatar_combo.currentData()
         if data == "__gnm_head__":
-            self._last_avatar_idx = self.avatar_combo.currentIndex()
-            self.chk_identity.setEnabled(True)
             self.viewport.load_gnm_head(default_gnm_head_npz_path())
             return
         if data == "__glb__":
@@ -411,16 +469,13 @@ class MainWindow(QMainWindow):
                 self.avatar_combo.insertItem(0, Path(fname).stem, fname)
                 self.avatar_combo.setCurrentIndex(0)
                 self.avatar_combo.blockSignals(False)
-                self._last_avatar_idx = 0
-                self.chk_identity.setEnabled(False)
+                self._last_avatar_idx += 1  # still the loaded one until this file is
                 self.viewport.load_avatar(Path(fname))
             else:
                 self.avatar_combo.blockSignals(True)
                 self.avatar_combo.setCurrentIndex(self._last_avatar_idx)
                 self.avatar_combo.blockSignals(False)
             return
-        self._last_avatar_idx = self.avatar_combo.currentIndex()
-        self.chk_identity.setEnabled(False)
         self.viewport.load_avatar(Path(data))
 
     def _on_identity_toggled(self, checked: bool) -> None:
@@ -479,7 +534,7 @@ class MainWindow(QMainWindow):
         pkt = self._last_packet
         if pkt is None:
             return
-        self.lbl_trt_ms.setText(f"{pkt.infer_ms:.2f} ms")
+        self.lbl_trt_ms.setText(f"{pkt.infer_ms:.2f} ms" if pkt.valid else "No face")
         self.lbl_trt_fps.setText(f"{pkt.tracker_fps:.1f} FPS")
         self.lbl_vram.setText(f"{pkt.vram_used_mb:.0f} / {pkt.vram_total_mb:.0f} MB")
         if pkt.cam_fps > 0.0:
@@ -507,14 +562,29 @@ class MainWindow(QMainWindow):
         print(
             f"[SMOKE TEST] duration={self._smoke_test_sec:.1f}s | "
             f"trt_frames={self.worker.frames_processed} ({trt_fps:.1f} FPS, {trt_ms:.2f} ms) | "
+            f"face={'yes' if pkt is not None and pkt.valid else 'no'} | "
             f"gl_frames={self.viewport.frames_rendered} ({self.viewport.render_fps:.1f} FPS) | "
             f"vram={vram} | avatar={self.viewport.avatar_stats_text}"
         )
         self.close()
 
     def closeEvent(self, event) -> None:
-        self._ui_timer.stop()
-        self.worker.request_stop()
-        self.worker.wait(4000)
-        self.viewport.release_gl()
+        if not self._closing:
+            self._closing = True
+            self._ui_timer.stop()
+            self.worker.request_stop()
+            self.viewport.release_gl()
+            self.worker.finished.connect(self._quit_after_worker)
+        if self.worker.isRunning():
+            # Loading an engine cannot be interrupted. Hide now and quit once the worker is done:
+            # destroying a running QThread would abort the process.
+            event.ignore()
+            self.hide()
+            return
         super().closeEvent(event)
+
+    def _quit_after_worker(self) -> None:
+        self.worker.wait()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()

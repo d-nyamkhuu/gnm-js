@@ -5,7 +5,8 @@ import { remoteDevPlugin } from './scripts/remoteDevPlugin';
 
 /**
  * Copies required `onnxruntime-web` WASM/MJS binaries into `public/wasm/ort/`
- * so ONNX Runtime Web loads same-origin with zero external CDN dependency.
+ * so ONNX Runtime Web loads same-origin with zero external CDN dependency:
+ * `jspi`/`asyncify` for WebGPU and the plain build for multi-threaded CPU inference.
  */
 function copyRuntimeWasmPlugin(): Plugin {
   const ortSrc = path.resolve(__dirname, 'node_modules/onnxruntime-web/dist');
@@ -15,8 +16,6 @@ function copyRuntimeWasmPlugin(): Plugin {
     'ort-wasm-simd-threaded.jspi.wasm',
     'ort-wasm-simd-threaded.asyncify.mjs',
     'ort-wasm-simd-threaded.asyncify.wasm',
-    'ort-wasm-simd-threaded.jsep.mjs',
-    'ort-wasm-simd-threaded.jsep.wasm',
     'ort-wasm-simd-threaded.mjs',
     'ort-wasm-simd-threaded.wasm',
   ];
@@ -24,6 +23,10 @@ function copyRuntimeWasmPlugin(): Plugin {
   const syncAll = () => {
     if (!fs.existsSync(ortSrc)) return;
     fs.mkdirSync(ortDest, { recursive: true });
+    // Remove runtimes that earlier versions copied, so they are not deployed.
+    for (const file of fs.readdirSync(ortDest)) {
+      if (file.startsWith('ort-wasm-') && !ortFiles.includes(file)) fs.rmSync(path.join(ortDest, file));
+    }
     for (const file of ortFiles) {
       const from = path.join(ortSrc, file);
       const to = path.join(ortDest, file);
@@ -42,6 +45,13 @@ function copyRuntimeWasmPlugin(): Plugin {
     // Populate public/ before Vite indexes static files on a clean checkout.
     configResolved() {
       syncAll();
+    },
+    // Vite also emits the binaries that the ORT bundles reference by URL. `wasmPaths` always
+    // points at `wasm/ort/`, so those copies are never requested.
+    generateBundle(_options, bundle) {
+      for (const name of Object.keys(bundle)) {
+        if (/ort-wasm-simd-threaded[^/]*\.wasm$/.test(name)) delete bundle[name];
+      }
     },
   };
 }

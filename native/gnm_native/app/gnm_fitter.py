@@ -18,6 +18,16 @@ import numpy as np
 
 from .math3d import OneEuroVec3, mat3_to_rotvec, orthonormalize_mat3, rotvec_to_mat3
 
+# Frames used to calibrate the face shape before it is locked. The constants of the new-person
+# check are shared with `src/gnm/gnmFitter.ts`; keep both in step.
+_IDENTITY_FRAMES = 45
+_IDENTITY_BASELINE_FRAMES = 30
+_IDENTITY_MISMATCH_RATIO = 1.6
+# cos(20 deg): turned further, the calibrated face fits up to 1.7x worse as well.
+_IDENTITY_CHECK_MIN_FACING = 0.94
+_MISMATCH_FRAMES = 45
+_MISMATCH_FRAMES_REACQUIRED = 12
+
 _MAX_EYE_UP_RAD = math.radians(16.0)
 _MAX_EYE_DOWN_RAD = math.radians(26.0)
 _MAX_EYE_YAW_RAD = math.radians(30.0)
@@ -125,17 +135,75 @@ class GnmLandmarkFitter:
         self._eye_baseline_accum_l = np.zeros(2, dtype=np.float32)
         self._eye_baseline_accum_r = np.zeros(2, dtype=np.float32)
         self._identity_frames = 0
+        # Detects a different face after the identity is locked (see `_check_identity`)
+        self._identity_fit_error = 0.0
+        self._identity_fit_frames = 0
+        self._identity_mismatch_frames = 0
+        self._face_reacquired = False
+        self._new_face_pending = False
 
         self._head_filter = OneEuroVec3(min_cutoff=1.4, beta=3.2, deadband=0.0025)
         self._last_ts: float | None = None
+        self._last_was_static = False
+        self._has_pose = False
 
         self._neutral_verts = model.template_vertices.copy()
         self._shaped_verts = model.template_vertices.copy()
         self._joints = model.template_joints.copy()
         self._lm_weights = np.zeros(model.num_landmarks, dtype=np.float32)
 
-    def reset(self) -> None:
+    def reset(self, keep_neutral: bool = False) -> None:
+        """
+        Forget the tracked face (pose, identity, expression, filters).
+
+        A neutral pose set with `calibrate_neutral()` is cleared too unless `keep_neutral` is
+        set. The automatic gaze baseline always starts over.
+        """
+        self.forget_face()
+        if not keep_neutral or self._neutral_head_inv is None:
+            self.clear_neutral()
+
+    def notify_tracking_lost(self) -> None:
+        """
+        The face left the view: keep its shape, but check quickly whether the next one fits it.
+
+        Port of `notifyTrackingLost()`. `forget_face()` is the stricter alternative.
+        """
         self._initialized = False
+        self._head_filter.reset()
+        self._active_exp.fill(0.0)
+        self._shaped_verts[:] = self._neutral_verts
+        self._identity_mismatch_frames = 0
+        self._face_reacquired = True
+
+    def _check_identity(self, relative_error: float) -> bool:
+        """
+        True once the locked face shape has fitted much worse than it did after calibration for
+        long enough to rule out a passing expression or motion blur, i.e. for a different person.
+
+        Only frontal frames are judged.
+        """
+        if self._head_rot[2, 2] < _IDENTITY_CHECK_MIN_FACING:
+            return False
+        if self._identity_fit_frames < _IDENTITY_BASELINE_FRAMES:
+            self._identity_fit_frames += 1
+            self._identity_fit_error += (relative_error - self._identity_fit_error) / self._identity_fit_frames
+            return False
+        if relative_error <= self._identity_fit_error * _IDENTITY_MISMATCH_RATIO:
+            self._identity_mismatch_frames = 0
+            self._face_reacquired = False
+            return False
+        self._identity_mismatch_frames += 1
+        needed = _MISMATCH_FRAMES_REACQUIRED if self._face_reacquired else _MISMATCH_FRAMES
+        return self._identity_mismatch_frames >= needed
+
+    def forget_face(self) -> None:
+        """Drop pose, face shape, expression and filters. Neutral pose and gaze baseline stay."""
+        self._initialized = False
+        self._has_pose = False
+        self._last_was_static = False
+        self._last_ts = None
+        self._head_filter.reset()
         self._head_rot = np.eye(3, dtype=np.float32)
         self._translation = np.array([0.0, 0.0, 0.65], dtype=np.float32)
         self._identity.fill(0.0)
@@ -144,16 +212,34 @@ class GnmLandmarkFitter:
         self._left_eye.fill(0.0)
         self._right_eye.fill(0.0)
         self._identity_frames = 0
-        self.clear_neutral()
+        self._identity_fit_error = 0.0
+        self._identity_fit_frames = 0
+        self._identity_mismatch_frames = 0
+        self._face_reacquired = False
+        self._new_face_pending = False
         self._rebuild_identity()
         self._shaped_verts[:] = self._neutral_verts
 
-    def calibrate_neutral(self) -> None:
+    def calibrate_neutral(self) -> bool:
+        """Use the last fitted pose as neutral. Returns False when no face was fitted yet."""
+        if not self._has_pose:
+            return False
         self._neutral_head_inv = self._head_rot.T.copy()
         self._neutral_left_eye = self._left_eye.copy()
         self._neutral_right_eye = self._right_eye.copy()
         self._eye_baseline_frames = 6
         self._head_filter.reset()
+        return True
+
+    def export_neutral(self) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+        """The deliberately calibrated neutral pose, or None if there is none."""
+        if self._neutral_head_inv is None:
+            return None
+        return self._neutral_head_inv.copy(), self._neutral_left_eye.copy(), self._neutral_right_eye.copy()
+
+    def import_neutral(self, neutral: tuple[np.ndarray, np.ndarray, np.ndarray]) -> None:
+        self._neutral_head_inv, self._neutral_left_eye, self._neutral_right_eye = (a.copy() for a in neutral)
+        self._eye_baseline_frames = 6
 
     def clear_neutral(self) -> None:
         self._neutral_head_inv = None
@@ -166,8 +252,8 @@ class GnmLandmarkFitter:
 
     def fit(
         self,
-        landmarks_2d: np.ndarray,  # [729, 2] float32 in crop pixels
-        image_sigmas: np.ndarray,  # [729] float32 in crop pixels
+        landmarks_2d: np.ndarray,  # [729, 2] float32 pixels of an img_w x img_h image
+        image_sigmas: np.ndarray,  # [729] float32, same pixel units
         img_w: float,
         img_h: float,
         calibrate_identity: bool = True,
@@ -175,6 +261,13 @@ class GnmLandmarkFitter:
         static_refine: bool = False,
     ) -> GnmFitResult:
         t0 = time.perf_counter()
+        if self._new_face_pending:
+            self.reset(keep_neutral=True)
+        # A still never inherits from, or leaks into, the frames around it.
+        if static_refine or self._last_was_static:
+            self.forget_face()
+        self._last_was_static = static_refine
+
         lm = np.asarray(landmarks_2d, dtype=np.float32).reshape(-1, 2)
         sig = np.asarray(image_sigmas, dtype=np.float32).reshape(-1)
         f = 1.15 * float(max(img_w, img_h))
@@ -197,7 +290,7 @@ class GnmLandmarkFitter:
             if not warm and (p > 0 or self._identity_frames > 0):
                 self._solve_rigid_pose(lm, f, cx, cy, self.model.face_landmarks, 2)
 
-            if calibrate_identity and (static_refine or self._identity_frames < 45):
+            if calibrate_identity and (static_refine or self._identity_frames < _IDENTITY_FRAMES):
                 lr = 0.35 if static_refine else (0.25 if self._identity_frames < 10 else 0.08)
                 self._update_identity(lm, f, cx, cy, lr)
                 self._identity_frames += 1
@@ -239,8 +332,10 @@ class GnmLandmarkFitter:
             self._head_filter.reset()
         else:
             head_rv = self._head_filter.filter(raw_head_rv, now - self._last_ts)
-        self._last_ts = now
+        self._last_ts = None if static_refine else now
+        self._has_pose = True
 
+        # Stills apply a deliberate neutral pose but never the automatic live-stream gaze baseline.
         use_eye_base = self._neutral_head_inv is not None or (not static_refine and self._eye_baseline_frames > 0)
         out_l = (self._left_eye - self._neutral_left_eye) if use_eye_base else self._left_eye.copy()
         out_r = (self._right_eye - self._neutral_right_eye) if use_eye_base else self._right_eye.copy()
@@ -248,6 +343,9 @@ class GnmLandmarkFitter:
         out_r[2] = 0.0
 
         reproj = self._compute_reproj_error(lm, f, cx, cy)
+        identity_locked = calibrate_identity and not static_refine and self._identity_frames >= _IDENTITY_FRAMES
+        if identity_locked and self._check_identity(reproj / face_scale):
+            self._new_face_pending = True  # applied by the next call, as in the web fitter
         return GnmFitResult(
             pca_expression_383=pca383,
             head_rotvec=head_rv,

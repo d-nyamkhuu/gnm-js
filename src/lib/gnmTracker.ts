@@ -1,11 +1,13 @@
 import { GnmLandmarkFitter } from '../gnm/gnmFitter';
 import { GnmLandmarkModel, loadGnmLandmarkModel } from '../gnm/gnmLandmarkModel';
 import { OPENXR_EXPRESSION_NAMES, OpenXRSignalPostprocessor } from '../gnm/openxrPostprocess';
-import { GlrPredictor } from '../inference/glrPredictor';
+import { GlrPredictor, type GlrPrediction } from '../inference/glrPredictor';
 import type { MediaPipeTurboTracker } from '../inference/mediapipeTracker';
 import {
+  evictCachedBinary,
   fetchCachedBinary,
   resolveAssetUrls,
+  type FetchProgress,
   type GnmAssetUrls,
 } from '../inference/modelCache';
 import { OpenXRExpressionMapper } from '../inference/openxrMapper';
@@ -25,6 +27,23 @@ export interface LoadProgress {
   stage: 'probing' | 'downloading' | 'compiling' | 'ready';
   percent: number;
   message: string;
+  /** Model bytes received so far, while `stage` is `'downloading'`. */
+  loadedBytes?: number;
+  /** Expected model bytes, while `stage` is `'downloading'`. */
+  totalBytes?: number;
+}
+
+/** The engine that is currently running inference. */
+export interface TrackerBackendInfo {
+  /** Descriptive name, e.g. `'Pure WGSL FP16 (130 ops)'`. */
+  label: string;
+  /** Badge-sized name, e.g. `'WGSL FP16'`. */
+  shortLabel: string;
+  accelerator: 'webgpu' | 'webgl' | 'wasm';
+  /** Diagnostics, including why a faster backend was not used. */
+  note: string | null;
+  /** True when frames reach the GPU without a CPU pixel loop. */
+  zeroCopyVideo: boolean;
 }
 
 export interface GnmTrackerOptions {
@@ -58,12 +77,19 @@ export interface GnmTrackerOptions {
   enablePostprocess?: boolean;
   /** Enable online 48-dim face identity calibration in `'gnm'` mode (default `true`). */
   calibrateIdentity?: boolean;
+  /** Optional portrait used to check a GNM backend's accuracy before it is accepted. */
+  validationImage?: HTMLImageElement | null;
   /** Optional progress callback during initial download/compilation. */
   onProgress?: (progress: LoadProgress) => void;
+  /** Called when tracking moved to another backend because the GPU failed. */
+  onBackendChange?: (info: TrackerBackendInfo, reason: string) => void;
 }
 
 export interface PredictOptions {
-  /** Treat input as a single static photo (disables temporal smoothing and runs extra refine pass). */
+  /**
+   * Treat input as a single static photo (disables temporal smoothing and runs extra refine pass).
+   * Photos are independent of each other and of any stream: only Zero Pose carries over.
+   */
   staticImage?: boolean;
   /** Explicit source width override (inferred automatically for video/image/canvas/ImageBitmap). */
   width?: number;
@@ -71,6 +97,7 @@ export interface PredictOptions {
   height?: number;
 }
 
+/** One result. Its arrays belong to the caller and are never reused by the tracker. */
 export interface TrackingFrame {
   /** True when a face was confidently tracked in this frame. */
   valid: boolean;
@@ -90,6 +117,8 @@ export interface TrackingFrame {
   landmarks2d: Float32Array;
   /** Number of landmarks in `landmarks2d` (`729` or `478`, `0` when invalid). */
   landmarkCount: number;
+  /** Per-landmark uncertainty relative to the face crop in `'gnm'` mode (empty in `'turbo'`). */
+  landmarkSigmas: Float32Array;
   /** Source frame dimensions in pixels. */
   sourceWidth: number;
   sourceHeight: number;
@@ -116,6 +145,8 @@ export interface CameraStreamOptions {
   width?: number;
   height?: number;
   frameRate?: number;
+  /** Abort to cancel while the permission prompt is open. The camera is then released. */
+  signal?: AbortSignal;
 }
 
 export interface CameraStreamHandle {
@@ -153,23 +184,33 @@ export async function openCameraStream(
     },
     audio: false,
   });
-  videoEl.srcObject = stream;
-  videoEl.playsInline = true;
-  videoEl.muted = true;
-  videoEl.autoplay = true;
-  await videoEl.play();
-
-  return {
-    stream,
-    stop() {
-      for (const track of stream.getTracks()) track.stop();
-      if (videoEl.srcObject === stream) {
-        videoEl.pause();
-        videoEl.srcObject = null;
-      }
-    },
+  const stop = () => {
+    for (const track of stream.getTracks()) track.stop();
+    if (videoEl.srcObject === stream) {
+      videoEl.pause();
+      videoEl.srcObject = null;
+    }
   };
+  // The browser grants the camera even if the caller gave up during the prompt.
+  try {
+    options.signal?.throwIfAborted();
+    videoEl.srcObject = stream;
+    videoEl.playsInline = true;
+    videoEl.muted = true;
+    videoEl.autoplay = true;
+    await videoEl.play();
+    options.signal?.throwIfAborted();
+  } catch (err) {
+    stop();
+    throw err;
+  }
+  return { stream, stop };
 }
+
+const LOST_FACE_FRAMES = 10;
+const GPU_FAILURE_WINDOW_MS = 5 * 60_000;
+/** Raised by drawing an unusable source, so a different backend would not help. */
+const INPUT_ERROR_NAMES = new Set(['SecurityError', 'InvalidStateError']);
 
 /**
  * Framework-agnostic, zero-DOM real-time facial & OpenXR head tracking engine.
@@ -181,10 +222,12 @@ export async function openCameraStream(
  */
 export class GnmTracker {
   private readonly assets: GnmAssetUrls;
-  private readonly preferWebGpu: boolean;
+  private preferWebGpu: boolean;
   private readonly sharedGpuDevice: GPUDevice | null;
   private readonly mediapipeDelegate?: 'CPU' | 'GPU';
+  private readonly validationImage: HTMLImageElement | null;
   private readonly onProgress?: (progress: LoadProgress) => void;
+  private readonly onBackendChange?: (info: TrackerBackendInfo, reason: string) => void;
 
   private activeMode: TrackerMode;
   private expressionGain: number;
@@ -192,7 +235,7 @@ export class GnmTracker {
   private enablePostprocess: boolean;
   private calibrateIdentity: boolean;
 
-  private landmarkModel: GnmLandmarkModel | null = null;
+  private gnmModel: GnmLandmarkModel | null = null;
   private glr: GlrPredictor | null = null;
   private mapper: OpenXRExpressionMapper | null = null;
   private fitter: GnmLandmarkFitter | null = null;
@@ -204,10 +247,15 @@ export class GnmTracker {
   private bitmapCanvas: HTMLCanvasElement | null = null;
   private bitmapCtx: CanvasRenderingContext2D | null = null;
 
-  private readonly emptyWeights = new Float32Array(68);
-  private readonly emptyVec3 = new Float32Array(3);
-  private readonly emptyLandmarks = new Float32Array(0);
+  /** Frames and state changes run one at a time, because the engines keep state between frames. */
+  private queue: Promise<unknown> = Promise.resolve();
+  private readonly streams = new Set<StreamHandle>();
+  private lastFrameWasStatic = false;
+  private lostFrames = 0;
+  private lastGpuFailureAt = -Infinity;
+  private backendRequest = 0;
   private disposed = false;
+  private disposePromise: Promise<void> | null = null;
 
   private constructor(mode: TrackerMode, opts: GnmTrackerOptions) {
     this.activeMode = mode;
@@ -219,7 +267,9 @@ export class GnmTracker {
     this.temporalSmoothness = opts.temporalSmoothness ?? 0.35;
     this.enablePostprocess = opts.enablePostprocess ?? true;
     this.calibrateIdentity = opts.calibrateIdentity ?? true;
+    this.validationImage = opts.validationImage ?? null;
     this.onProgress = opts.onProgress;
+    this.onBackendChange = opts.onBackendChange;
   }
 
   /** Creates and initializes a ready-to-use `GnmTracker` instance. */
@@ -235,11 +285,7 @@ export class GnmTracker {
     }
 
     const tracker = new GnmTracker(resolvedMode, options);
-    if (resolvedMode === 'turbo') {
-      await tracker.ensureTurboEngine();
-    } else {
-      await tracker.ensureGnmEngine();
-    }
+    await tracker.ensureEngine(resolvedMode);
     options.onProgress?.({ stage: 'ready', percent: 100, message: `Ready (${tracker.backendLabel})` });
     return tracker;
   }
@@ -264,10 +310,38 @@ export class GnmTracker {
   }
 
   get backendLabel(): string {
-    if (this.activeMode === 'turbo' && this.mpTracker) {
-      return this.mpTracker.backendLabel;
+    return this.backendInfo?.label ?? 'Uninitialized';
+  }
+
+  /** Details of the engine behind the current mode, or `null` while none is loaded. */
+  get backendInfo(): TrackerBackendInfo | null {
+    if (this.activeMode === 'turbo') {
+      const mp = this.mpTracker;
+      return (
+        mp && {
+          label: mp.backendLabel,
+          shortLabel: mp.shortBadgeLabel,
+          accelerator: mp.delegate === 'GPU' ? 'webgl' : 'wasm',
+          note: null,
+          zeroCopyVideo: false,
+        }
+      );
     }
-    return this.glr?.backendLabel ?? 'Uninitialized';
+    const glr = this.glr;
+    return (
+      glr && {
+        label: glr.backendLabel,
+        shortLabel: glr.shortBadgeLabel,
+        accelerator: glr.accelerator,
+        note: glr.fallbackReason,
+        zeroCopyVideo: glr.zeroCopyVideoActive,
+      }
+    );
+  }
+
+  /** GNM landmark topology for drawing overlays, once `'gnm'` mode has loaded. */
+  get landmarkModel(): GnmLandmarkModel | null {
+    return this.gnmModel;
   }
 
   /** Updates runtime tracking parameters without reloading models. */
@@ -293,42 +367,102 @@ export class GnmTracker {
 
   /** Hot-swaps between `'gnm'` (68+tongue) and `'turbo'` (MediaPipe 30-60 FPS). */
   async setMode(mode: TrackerMode): Promise<void> {
-    if (this.disposed) throw new Error('GnmTracker has been disposed');
-    if (mode === 'turbo') {
-      await this.ensureTurboEngine();
-    } else {
-      await this.ensureGnmEngine();
-    }
-    this.activeMode = mode;
-    this.reset();
+    await this.ensureEngine(mode);
+    await this.enqueue(() => {
+      this.activeMode = mode;
+      this.resetTracking();
+    });
   }
 
-  /** Anchors the current head & gaze pose as neutral zero pose. */
+  /**
+   * Moves `'gnm'` inference between WebGPU and CPU WASM. The current engine keeps running until
+   * the new one is ready, and stays in use if the new one fails to load.
+   */
+  async setPreferWebGpu(preferWebGpu: boolean): Promise<void> {
+    this.assertLive();
+    const request = ++this.backendRequest;
+    if (this.gnmInitPromise) await this.gnmInitPromise;
+    if (request !== this.backendRequest) return;
+    if (!this.glr) {
+      // GNM is not loaded yet: this applies when it is.
+      this.preferWebGpu = preferWebGpu;
+      return;
+    }
+    const next = await this.createGlr(preferWebGpu, this.sharedGpuDevice);
+    if (this.disposed || request !== this.backendRequest) {
+      await next.dispose();
+      return;
+    }
+    await this.enqueue(async () => {
+      const old = this.glr;
+      this.glr = next;
+      this.preferWebGpu = preferWebGpu;
+      await old?.dispose();
+    });
+  }
+
+  /**
+   * Anchors the current head & gaze pose as neutral zero pose, in the current mode.
+   * It lasts until `clearNeutral()` or `reset()`, including across photos.
+   */
   calibrateNeutral(): void {
-    this.fitter?.calibrateNeutralPose();
-    this.mpTracker?.calibrateNeutralPose();
+    void this.enqueue(() => {
+      if (this.activeMode === 'turbo') this.mpTracker?.calibrateNeutralPose();
+      else this.fitter?.calibrateNeutralPose();
+    }).catch(() => {});
   }
 
   /** Clears neutral pose calibration. */
   clearNeutral(): void {
+    void this.enqueue(() => this.clearNeutralNow()).catch(() => {});
+  }
+
+  /** Resets all tracking state and Zero Pose (call when switching input sources). */
+  reset(): void {
+    void this.enqueue(() => {
+      this.resetTracking();
+      this.clearNeutralNow();
+    }).catch(() => {});
+  }
+
+  private clearNeutralNow(): void {
     this.fitter?.clearNeutralCalibration();
     this.mpTracker?.clearNeutralCalibration();
   }
 
-  /** Resets temporal tracking state (call when switching input sources). */
-  reset(): void {
+  /** Forgets everything learned from earlier frames except Zero Pose. */
+  private resetTracking(): void {
     this.glr?.resetTracking();
-    this.fitter?.reset();
+    this.fitter?.reset({ keepNeutral: true });
     this.mpTracker?.resetTracking();
     this.postprocessor.reset();
+    this.lostFrames = 0;
+  }
+
+  private assertLive(): void {
+    if (this.disposed) throw new Error('GnmTracker has been disposed');
+  }
+
+  private enqueue<T>(task: () => T | Promise<T>): Promise<T> {
+    const run = this.queue.then(() => {
+      this.assertLive();
+      return task();
+    });
+    this.queue = run.catch(() => {});
+    return run;
   }
 
   /**
    * Runs one tracking pass on ANY visual source (`<video>`, `<img>`, `<canvas>`, or `ImageBitmap`).
    */
   async predict(input: TrackableInput, options: PredictOptions = {}): Promise<TrackingFrame> {
-    if (this.disposed) throw new Error('GnmTracker has been disposed');
+    this.assertLive();
+    // Load outside the queue, so that disposing does not have to wait for a download.
+    await this.ensureEngine(this.activeMode);
+    return this.enqueue(() => this.predictNow(input, options));
+  }
 
+  private async predictNow(input: TrackableInput, options: PredictOptions): Promise<TrackingFrame> {
     const { source, width, height } = this.normalizeInput(input, options);
     const isStatic = Boolean(options.staticImage);
     const t0 = performance.now();
@@ -336,25 +470,30 @@ export class GnmTracker {
     if (width <= 0 || height <= 0) {
       return this.makeInvalidFrame(t0, width, height, 0);
     }
+    if (isStatic || this.lastFrameWasStatic) this.resetTracking();
+    this.lastFrameWasStatic = isStatic;
 
     if (this.activeMode === 'turbo') {
-      const mp = await this.ensureTurboEngine();
+      const mp = this.mpTracker;
+      if (!mp) throw new Error('Turbo engine is not loaded');
+      await mp.setRunningMode(isStatic ? 'IMAGE' : 'VIDEO');
       const pred = mp.predictFrame(source, width, height, {
         expressionGain: this.expressionGain,
         smoothingAlpha: isStatic ? 0 : this.temporalSmoothness,
         staticRefine: isStatic,
       });
-      const totalMs = performance.now() - t0;
+      if (!pred.valid) return this.makeInvalidFrame(t0, width, height, pred.inferenceMs);
       return {
-        valid: pred.valid,
+        valid: true,
         mode: 'turbo',
         timestampMs: performance.now(),
-        openxrWeights: pred.openxrWeights,
-        headRotVec: pred.headRotVec,
-        leftEyeRotVec: pred.leftEyeRotVec,
-        rightEyeRotVec: pred.rightEyeRotVec,
-        landmarks2d: pred.imageCoords,
+        openxrWeights: pred.openxrWeights.slice(),
+        headRotVec: pred.headRotVec.slice(),
+        leftEyeRotVec: pred.leftEyeRotVec.slice(),
+        rightEyeRotVec: pred.rightEyeRotVec.slice(),
+        landmarks2d: pred.imageCoords.slice(),
         landmarkCount: pred.landmarkCount,
+        landmarkSigmas: new Float32Array(0),
         sourceWidth: width,
         sourceHeight: height,
         medianSigma: 0,
@@ -362,20 +501,16 @@ export class GnmTracker {
           inferenceMs: pred.inferenceMs,
           fitMs: 0,
           mapMs: 0,
-          totalMs,
+          totalMs: performance.now() - t0,
         },
       };
     }
 
-    await this.ensureGnmEngine();
-    if (!this.glr || !this.fitter || !this.mapper) {
-      return this.makeInvalidFrame(t0, width, height, 0);
-    }
-
-    const glrPred = await this.glr.predictFrame(source, width, height, {
-      forceBootstrap: isStatic,
-    });
+    const { fitter, mapper } = this;
+    if (!fitter || !mapper) throw new Error('GNM engine is not loaded');
+    const glrPred = await this.runGlr(source, width, height, isStatic);
     if (!glrPred.valid) {
+      if (++this.lostFrames === LOST_FACE_FRAMES) fitter.notifyTrackingLost();
       return this.makeInvalidFrame(
         t0,
         width,
@@ -384,15 +519,16 @@ export class GnmTracker {
         glrPred.medianNormalizedSigma
       );
     }
+    this.lostFrames = 0;
 
-    const fit = this.fitter.fit(glrPred.imageCoords, glrPred.imageSigmas, width, height, {
+    const fit = fitter.fit(glrPred.imageCoords, glrPred.imageSigmas, width, height, {
       calibrateIdentity: this.calibrateIdentity,
       temporalSmoothness: isStatic ? 0 : this.temporalSmoothness,
       expressionGain: this.expressionGain,
       staticRefine: isStatic,
     });
 
-    const mapped = await this.mapper.map(fit.pcaExpression383);
+    const mapped = await mapper.map(fit.pcaExpression383);
     const finalOpenXr = this.postprocessor.process(
       mapped.weights,
       fit.leftEyeRotVec,
@@ -403,17 +539,17 @@ export class GnmTracker {
       }
     );
 
-    const totalMs = performance.now() - t0;
     return {
       valid: true,
       mode: 'gnm',
       timestampMs: performance.now(),
-      openxrWeights: finalOpenXr,
-      headRotVec: fit.headRotVec,
-      leftEyeRotVec: fit.leftEyeRotVec,
-      rightEyeRotVec: fit.rightEyeRotVec,
-      landmarks2d: glrPred.imageCoords,
+      openxrWeights: finalOpenXr.slice(),
+      headRotVec: fit.headRotVec.slice(),
+      leftEyeRotVec: fit.leftEyeRotVec.slice(),
+      rightEyeRotVec: fit.rightEyeRotVec.slice(),
+      landmarks2d: glrPred.imageCoords.slice(),
       landmarkCount: 729,
+      landmarkSigmas: glrPred.normalizedSigmas.slice(),
       sourceWidth: width,
       sourceHeight: height,
       medianSigma: glrPred.medianNormalizedSigma,
@@ -421,9 +557,52 @@ export class GnmTracker {
         inferenceMs: glrPred.inferenceMs,
         fitMs: fit.fitMs,
         mapMs: mapped.mapMs,
-        totalMs,
+        totalMs: performance.now() - t0,
       },
     };
+  }
+
+  private async runGlr(
+    source: HTMLVideoElement | HTMLImageElement | HTMLCanvasElement,
+    width: number,
+    height: number,
+    isStatic: boolean
+  ): Promise<GlrPrediction> {
+    const glr = this.glr;
+    if (!glr) throw new Error('GNM engine is not loaded');
+    try {
+      return await glr.predictFrame(source, width, height, { forceBootstrap: isStatic });
+    } catch (err) {
+      const isInputError = err instanceof DOMException && INPUT_ERROR_NAMES.has(err.name);
+      if (this.disposed || isInputError || glr.accelerator !== 'webgpu') throw err;
+      const recovered = await this.recoverFromGpuFailure(glr, err);
+      return recovered.predictFrame(source, width, height, { forceBootstrap: isStatic });
+    }
+  }
+
+  /**
+   * Replaces an engine whose GPU device was lost or failed: first with a fresh device, and with
+   * CPU WASM if that one fails again soon.
+   */
+  private async recoverFromGpuFailure(failed: GlrPredictor, err: unknown): Promise<GlrPredictor> {
+    const reason = err instanceof Error ? err.message : String(err);
+    const now = performance.now();
+    const retryGpu = now - this.lastGpuFailureAt > GPU_FAILURE_WINDOW_MS;
+    this.lastGpuFailureAt = now;
+    console.warn(`[GnmTracker] GPU inference failed, ${retryGpu ? 'restarting' : 'using WASM'}:`, err);
+
+    this.glr = null;
+    this.gnmInitPromise = null;
+    await failed.dispose().catch(() => {});
+    // The shared device belongs to the caller and may be the one that was lost.
+    const next = await this.createGlr(retryGpu, null);
+    if (this.disposed) {
+      await next.dispose();
+      this.assertLive();
+    }
+    this.glr = next;
+    if (this.backendInfo) this.onBackendChange?.(this.backendInfo, reason);
+    return next;
   }
 
   /**
@@ -435,6 +614,7 @@ export class GnmTracker {
     onFrame: (frame: TrackingFrame) => void,
     options?: { onError?: (err: unknown) => void }
   ): StreamHandle {
+    this.assertLive();
     let active = true;
     let inFlight = false;
     let frameSeq = 0;
@@ -494,27 +674,37 @@ export class GnmTracker {
       rafId = requestAnimationFrame(() => void runStep());
     }
 
-    return {
+    const handle: StreamHandle = {
       get active() {
         return active;
       },
-      stop() {
+      stop: () => {
         active = false;
+        this.streams.delete(handle);
         if (rafId) cancelAnimationFrame(rafId);
       },
     };
+    this.streams.add(handle);
+    return handle;
   }
 
-  async dispose(): Promise<void> {
-    if (this.disposed) return;
-    this.disposed = true;
-    await this.glr?.dispose();
-    this.glr = null;
-    this.mpTracker?.dispose();
-    this.mpTracker = null;
-    this.mapper = null;
-    this.fitter = null;
-    this.landmarkModel = null;
+  /** Stops all streams, waits for the frame in progress and releases the engines. */
+  dispose(): Promise<void> {
+    this.disposePromise ??= (async () => {
+      this.disposed = true;
+      for (const handle of [...this.streams]) handle.stop();
+      await this.queue;
+      // Engines that are still loading release themselves when they finish.
+      const { glr, mpTracker } = this;
+      this.glr = null;
+      this.mpTracker = null;
+      this.mapper = null;
+      this.fitter = null;
+      this.gnmModel = null;
+      mpTracker?.dispose();
+      await glr?.dispose();
+    })();
+    return this.disposePromise;
   }
 
   private normalizeInput(
@@ -572,12 +762,13 @@ export class GnmTracker {
       valid: false,
       mode: this.activeMode,
       timestampMs: performance.now(),
-      openxrWeights: this.emptyWeights,
-      headRotVec: this.emptyVec3,
-      leftEyeRotVec: this.emptyVec3,
-      rightEyeRotVec: this.emptyVec3,
-      landmarks2d: this.emptyLandmarks,
+      openxrWeights: new Float32Array(68),
+      headRotVec: new Float32Array(3),
+      leftEyeRotVec: new Float32Array(3),
+      rightEyeRotVec: new Float32Array(3),
+      landmarks2d: new Float32Array(0),
       landmarkCount: 0,
+      landmarkSigmas: new Float32Array(0),
       sourceWidth: width,
       sourceHeight: height,
       medianSigma,
@@ -590,6 +781,13 @@ export class GnmTracker {
     };
   }
 
+  private async ensureEngine(mode: TrackerMode): Promise<void> {
+    this.assertLive();
+    if (mode === 'turbo') await this.ensureTurboEngine();
+    else await this.ensureGnmEngine();
+    this.assertLive();
+  }
+
   private ensureGnmEngine(): Promise<void> {
     if (this.glr && this.mapper && this.fitter) return Promise.resolve();
     if (this.gnmInitPromise) return this.gnmInitPromise;
@@ -600,65 +798,102 @@ export class GnmTracker {
         percent: 12,
         message: 'Loading GNM 729-vertex landmark basis…',
       });
-      if (!this.landmarkModel) {
-        this.landmarkModel = await loadGnmLandmarkModel(this.assets.dataDir);
-        this.fitter = new GnmLandmarkFitter(this.landmarkModel);
+      this.gnmModel ??= await loadGnmLandmarkModel(this.assets.dataDir);
+      this.fitter ??= new GnmLandmarkFitter(this.gnmModel);
+
+      const track = this.trackDownloads();
+      const [mapper, glr] = await Promise.all([
+        this.mapper ?? this.loadMapper(track(2_707_332)),
+        this.createGlr(this.preferWebGpu, this.sharedGpuDevice, track(16_660_000)),
+      ]);
+      if (this.disposed) {
+        await glr.dispose();
+        this.assertLive();
       }
-
-      const supportsWgslF16 =
-        this.preferWebGpu && (await GnmTracker.probeWebGpuF16(this.sharedGpuDevice));
-
-      let wgslPlan: WgslModelPlan | null = null;
-      let wgslWeights: Uint8Array | null = null;
-      let preloadedOnnx: Uint8Array | null = null;
-
-      this.onProgress?.({
-        stage: 'downloading',
-        percent: 35,
-        message: 'Fetching GNM v4 models…',
-      });
-
-      const mapperPromise = fetchCachedBinary(this.assets.expressionMapper);
-      if (supportsWgslF16) {
-        const [mapperBytes, planBytes, weightBytes] = await Promise.all([
-          mapperPromise,
-          fetchCachedBinary(this.assets.glrWgslPlan),
-          fetchCachedBinary(this.assets.glrWgslWeights),
-        ]);
-        wgslPlan = JSON.parse(new TextDecoder().decode(planBytes)) as WgslModelPlan;
-        wgslWeights = weightBytes;
-        this.mapper = await OpenXRExpressionMapper.create(mapperBytes);
-      } else {
-        const [mapperBytes, onnxBytes] = await Promise.all([
-          mapperPromise,
-          fetchCachedBinary(this.assets.glrOnnxFp16),
-        ]);
-        preloadedOnnx = onnxBytes;
-        this.mapper = await OpenXRExpressionMapper.create(mapperBytes);
-      }
-
-      this.onProgress?.({
-        stage: 'compiling',
-        percent: 82,
-        message: supportsWgslF16
-          ? 'Compiling Pure WGSL FP16 compute graph…'
-          : 'Initializing ONNX Runtime Web…',
-      });
-
-      this.glr = await GlrPredictor.create({
-        preferWebGpu: this.preferWebGpu,
-        wgslPlan,
-        wgslWeights,
-        sharedGpuDevice: this.sharedGpuDevice,
-        wasmBaseUrl: this.assets.ortWasmDir,
-        loadOnnxBytes: async () => preloadedOnnx ?? fetchCachedBinary(this.assets.glrOnnxFp16),
-      });
+      this.mapper = mapper;
+      this.glr = glr;
     })().catch((err) => {
       this.gnmInitPromise = null;
       throw err;
     });
 
     return this.gnmInitPromise;
+  }
+
+  /** Returns a factory for per-file callbacks that report combined download progress. */
+  private trackDownloads(): (expectedBytes: number) => (p: FetchProgress) => void {
+    const files: { loaded: number; total: number }[] = [];
+    return (expectedBytes) => {
+      const file = { loaded: 0, total: expectedBytes };
+      files.push(file);
+      return (p) => {
+        file.loaded = p.loaded;
+        file.total = Math.max(file.total, p.total);
+        const loadedBytes = files.reduce((sum, f) => sum + f.loaded, 0);
+        const totalBytes = files.reduce((sum, f) => sum + f.total, 0);
+        this.onProgress?.({
+          stage: 'downloading',
+          percent: Math.min(82, 12 + Math.round((loadedBytes / totalBytes) * 70)),
+          message: p.fromCache ? 'Restoring cached GNM v4 models…' : 'Downloading GNM v4 models…',
+          loadedBytes,
+          totalBytes,
+        });
+      };
+    };
+  }
+
+  private async loadMapper(onProgress: (p: FetchProgress) => void): Promise<OpenXRExpressionMapper> {
+    const url = this.assets.expressionMapper;
+    const bytes = await fetchCachedBinary(url, onProgress);
+    try {
+      return await OpenXRExpressionMapper.create(bytes);
+    } catch (err) {
+      await evictCachedBinary(url);
+      throw err;
+    }
+  }
+
+  private async createGlr(
+    preferWebGpu: boolean,
+    sharedGpuDevice: GPUDevice | null,
+    onProgress?: (p: FetchProgress) => void
+  ): Promise<GlrPredictor> {
+    const { glrWgslPlan, glrWgslWeights, glrOnnxFp16, ortWasmDir } = this.assets;
+    const useWgsl = preferWebGpu && (await GnmTracker.probeWebGpuF16(sharedGpuDevice));
+
+    let wgslPlan: WgslModelPlan | null = null;
+    let wgslWeights: Uint8Array | null = null;
+    if (useWgsl) {
+      const [planBytes, weightBytes] = await Promise.all([
+        fetchCachedBinary(glrWgslPlan),
+        fetchCachedBinary(glrWgslWeights, onProgress),
+      ]);
+      try {
+        wgslPlan = JSON.parse(new TextDecoder().decode(planBytes)) as WgslModelPlan;
+      } catch (err) {
+        await evictCachedBinary(glrWgslPlan);
+        throw err;
+      }
+      wgslWeights = weightBytes;
+    }
+    this.assertLive();
+
+    this.onProgress?.({
+      stage: 'compiling',
+      percent: 86,
+      message: useWgsl
+        ? 'Compiling Pure WGSL FP16 compute graph…'
+        : 'Initializing ONNX Runtime Web…',
+    });
+    return GlrPredictor.create({
+      preferWebGpu,
+      validationImage: this.validationImage,
+      wgslPlan,
+      wgslWeights,
+      sharedGpuDevice,
+      wasmBaseUrl: ortWasmDir,
+      loadOnnxBytes: () => fetchCachedBinary(glrOnnxFp16, useWgsl ? undefined : onProgress),
+    });
   }
 
   private ensureTurboEngine(): Promise<MediaPipeTurboTracker> {
@@ -677,6 +912,10 @@ export class GnmTracker {
         wasmPath: this.assets.mediapipeWasmDir,
         modelAssetPath: this.assets.mediapipeModel,
       });
+      if (this.disposed) {
+        tracker.dispose();
+        this.assertLive();
+      }
       this.mpTracker = tracker;
       return tracker;
     })().catch((err) => {

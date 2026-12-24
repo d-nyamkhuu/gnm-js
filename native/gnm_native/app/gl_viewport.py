@@ -1,5 +1,6 @@
 """
-60 Hz Qt QOpenGLWidget viewport hosting `ModernGLAvatarRenderer` with mouse orbit/zoom,
+Qt QOpenGLWidget viewport (display refresh rate, up to 120 Hz) hosting
+`ModernGLAvatarRenderer` with mouse orbit/zoom,
 high-DPI framebuffer handling, and hot-swappable `.glb` avatars.
 """
 
@@ -9,7 +10,7 @@ import time
 from pathlib import Path
 
 import moderngl
-from PySide6.QtCore import QPointF, Qt, QTimer
+from PySide6.QtCore import QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
@@ -19,7 +20,13 @@ from .gnm_head_mesh import GnmHeadMeshDriver, GnmHeadMeshModel, default_gnm_head
 from .tracker_worker import TrackingPacket
 
 
+MAX_RENDER_HZ = 120.0
+
+
 class AvatarGLWidget(QOpenGLWidget):
+    avatar_loaded = Signal(str, str)  # path, warnings about unsupported features ("" if none)
+    avatar_failed = Signal(str, str)  # path, reason
+
     def __init__(self, initial_avatar_path: Path, parent=None) -> None:
         super().__init__(parent)
         self._initial_avatar_path = Path(initial_avatar_path)
@@ -46,10 +53,20 @@ class AvatarGLWidget(QOpenGLWidget):
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._on_tick)
-        self._timer.start(16)  # ~60 Hz
+        self._timer.start(self._frame_interval_ms())
 
         self.setMinimumSize(540, 420)
         self.setMouseTracking(True)
+
+    def _frame_interval_ms(self) -> int:
+        screen = self.screen()
+        hz = float(screen.refreshRate()) if screen is not None else 60.0
+        return max(1, int(1000.0 / min(MAX_RENDER_HZ, max(30.0, hz))))
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # The final screen is only known once the window is shown.
+        self._timer.setInterval(self._frame_interval_ms())
 
     @property
     def render_fps(self) -> float:
@@ -72,6 +89,11 @@ class AvatarGLWidget(QOpenGLWidget):
         self.update()
 
     def apply_tracking_packet(self, pkt: TrackingPacket) -> None:
+        if not pkt.valid:
+            # Live: hold the last pose until the face is back. Photo: do not show the previous one's.
+            if pkt.static_image:
+                self.reset_pose()
+            return
         if self._gnm_driver is not None:
             self._gnm_driver.apply_frame(
                 pkt.expression_383,
@@ -132,13 +154,26 @@ class AvatarGLWidget(QOpenGLWidget):
     def initializeGL(self) -> None:
         self._ctx = moderngl.create_context(require=330)
         self._renderer = ModernGLAvatarRenderer(self._ctx)
-        if self._initial_avatar_path.suffix.lower() == ".npz":
-            self._swap_gnm_head_now(self._initial_avatar_path)
+        self._swap_now(self._initial_avatar_path)
+
+    def _swap_now(self, path: Path) -> None:
+        """Load an avatar, keeping the current one if that fails."""
+        try:
+            if not path.exists():
+                raise FileNotFoundError(f"File not found: {path}")
+            if path.suffix.lower() == ".npz":
+                self._swap_gnm_head_now(path)
+                notes = ""
+            else:
+                self._swap_avatar_now(path)
+                notes = "; ".join(self._avatar.warnings) if self._avatar is not None else ""
+        except Exception as exc:
+            self.avatar_failed.emit(str(path), str(exc))
         else:
-            self._swap_avatar_now(self._initial_avatar_path)
+            self.avatar_loaded.emit(str(path), notes)
 
     def _swap_avatar_now(self, path: Path) -> None:
-        if self._renderer is None or not path.exists():
+        if self._renderer is None:
             return
         avatar = GlbAvatar.load(path)
         driver = OpenXRAvatarDriver(
@@ -153,7 +188,7 @@ class AvatarGLWidget(QOpenGLWidget):
         self._renderer.set_avatar(avatar, driver)
 
     def _swap_gnm_head_now(self, npz_path: Path) -> None:
-        if self._renderer is None or not npz_path.exists():
+        if self._renderer is None:
             return
         if self._gnm_model is None or self._gnm_model.path.resolve() != npz_path.resolve():
             self._gnm_model = GnmHeadMeshModel(npz_path)
@@ -187,10 +222,7 @@ class AvatarGLWidget(QOpenGLWidget):
         if self._pending_avatar is not None:
             pending = self._pending_avatar
             self._pending_avatar = None
-            if isinstance(pending, str) and pending.lower().endswith(".npz"):
-                self._swap_gnm_head_now(Path(pending))
-            else:
-                self._swap_avatar_now(Path(pending))
+            self._swap_now(Path(pending))
 
         fbo = self._ctx.detect_framebuffer()
         dpr = max(1.0, float(self.devicePixelRatioF()))

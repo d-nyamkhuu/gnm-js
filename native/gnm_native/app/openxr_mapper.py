@@ -348,7 +348,15 @@ class OpenXRSignalPostprocessor:
         right_eye_rotvec: np.ndarray,
         enabled: bool = True,
         smoothing_alpha: float = 0.25,
+        static_image: bool = False,
     ) -> np.ndarray:
+        """
+        `static_image=True` keeps only the per-image rules (tongue/jaw limits, wink) and
+        neither reads nor leaves temporal state, so results do not depend on earlier images.
+        """
+        if static_image:
+            self.reset()
+            smoothing_alpha = 0.0
         out = np.asarray(raw_openxr, dtype=np.float32).copy()
         apply_eye_look_converter(out, left_eye_rotvec, right_eye_rotvec)
 
@@ -368,7 +376,10 @@ class OpenXRSignalPostprocessor:
             self._smoothed = self._smoothed * alphas + out * (1.0 - alphas)
             self._prev[:] = out
 
-        return self._smoothed.copy()
+        result = self._smoothed.copy()
+        if static_image:
+            self.reset()
+        return result
 
     def _apply_tongue(self, out: np.ndarray) -> None:
         self._tongue_hist.append(float(out[OpenXRIdx.TONGUE_OUT]))

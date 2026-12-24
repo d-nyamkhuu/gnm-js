@@ -37,6 +37,13 @@ export interface FitterConfig {
   staticRefine?: boolean;
 }
 
+/** Frames used to calibrate the face shape before it is locked. */
+const IDENTITY_FRAMES = 45;
+const IDENTITY_BASELINE_FRAMES = 30;
+const IDENTITY_MISMATCH_RATIO = 1.6;
+/** cos(20°): turned further, the calibrated face fits up to 1.7x worse as well. */
+const IDENTITY_CHECK_MIN_FACING = 0.94;
+
 const MAX_EYE_UP_RAD = (16 * Math.PI) / 180;
 const MAX_EYE_DOWN_RAD = (26 * Math.PI) / 180;
 const MAX_EYE_YAW_RAD = (30 * Math.PI) / 180;
@@ -79,6 +86,12 @@ export class GnmLandmarkFitter {
   private readonly eyeBaselineAccumR = new Float32Array(3);
   private eyeBaselineFrames = 0;
   private identityFrames = 0;
+  // Detects a different face after the identity is locked (see `checkIdentity`)
+  private identityFitError = 0;
+  private identityFitFrames = 0;
+  private identityMismatchFrames = 0;
+  private faceReacquired = false;
+  private newFacePending = false;
 
   // Pre-allocated scratch buffers (zero GC churn per frame)
   private readonly lmWeights: Float32Array;
@@ -113,8 +126,11 @@ export class GnmLandmarkFitter {
     this.shapedVerts.set(this.neutralVerts);
   }
 
-  /** Resets all tracking, identity, and expression state. */
-  reset(): void {
+  /**
+   * Resets all tracking, identity, and expression state.
+   * Zero Pose calibration is cleared too unless `keepNeutral` is set.
+   */
+  reset(options: { keepNeutral?: boolean } = {}): void {
     this.initialized = false;
     this.headRotMat.set([1, 0, 0, 0, 1, 0, 0, 0, 1]);
     this.headRotVec.fill(0);
@@ -127,16 +143,46 @@ export class GnmLandmarkFitter {
     this.pcaExpression383.fill(0);
     this.leftEyeRotVec.fill(0);
     this.rightEyeRotVec.fill(0);
-    this.hasNeutralRef = false;
-    this.neutralHeadRotInv.set([1, 0, 0, 0, 1, 0, 0, 0, 1]);
-    this.neutralLeftEye.fill(0);
-    this.neutralRightEye.fill(0);
-    this.eyeBaselineAccumL.fill(0);
-    this.eyeBaselineAccumR.fill(0);
-    this.eyeBaselineFrames = 0;
+    if (!options.keepNeutral || !this.hasNeutralRef) this.clearNeutralCalibration();
     this.identityFrames = 0;
+    this.identityFitError = 0;
+    this.identityFitFrames = 0;
+    this.identityMismatchFrames = 0;
+    this.faceReacquired = false;
+    this.newFacePending = false;
     this.rebuildIdentityGeometry();
     this.shapedVerts.set(this.neutralVerts);
+  }
+
+  /** Call when the face left the view, so whoever appears next is checked quickly. */
+  notifyTrackingLost(): void {
+    this.initialized = false;
+    this.hasSmoothedHead = false;
+    this.activeExp.fill(0);
+    this.shapedVerts.set(this.neutralVerts);
+    this.identityMismatchFrames = 0;
+    this.faceReacquired = true;
+  }
+
+  /**
+   * The identity is locked after `IDENTITY_FRAMES`. A different person then fits much worse
+   * than the calibrated one did. Returns true once that has lasted long enough to
+   * rule out a passing expression or motion blur. Only frontal frames are judged.
+   */
+  private checkIdentity(relativeError: number): boolean {
+    if (this.headRotMat[8] < IDENTITY_CHECK_MIN_FACING) return false;
+    if (this.identityFitFrames < IDENTITY_BASELINE_FRAMES) {
+      this.identityFitFrames++;
+      this.identityFitError += (relativeError - this.identityFitError) / this.identityFitFrames;
+      return false;
+    }
+    if (relativeError <= this.identityFitError * IDENTITY_MISMATCH_RATIO) {
+      this.identityMismatchFrames = 0;
+      this.faceReacquired = false;
+      return false;
+    }
+    this.identityMismatchFrames++;
+    return this.identityMismatchFrames >= (this.faceReacquired ? 12 : 45);
   }
 
   /** Anchors the current head & eye gaze pose as neutral (zero pose). */
@@ -181,6 +227,7 @@ export class GnmLandmarkFitter {
     config: FitterConfig
   ): FitResult {
     const t0 = performance.now();
+    if (this.newFacePending) this.reset({ keepNeutral: true });
 
     const f = 1.15 * Math.max(imgWidth, imgHeight);
     const cx = imgWidth * 0.5;
@@ -209,7 +256,7 @@ export class GnmLandmarkFitter {
       }
 
       // Stage B: Online or static identity calibration
-      if (config.calibrateIdentity && (config.staticRefine || this.identityFrames < 45)) {
+      if (config.calibrateIdentity && (config.staticRefine || this.identityFrames < IDENTITY_FRAMES)) {
         this.updateIdentityOnline(landmarks2d, f, cx, cy, config.staticRefine ? 0.35 : undefined);
         this.identityFrames++;
         this.rebuildIdentityGeometry();
@@ -325,6 +372,12 @@ export class GnmLandmarkFitter {
     ]);
 
     const reprojErr = this.computeReprojectionError(landmarks2d, f, cx, cy);
+    const identityLocked =
+      config.calibrateIdentity && !config.staticRefine && this.identityFrames >= IDENTITY_FRAMES;
+    if (identityLocked && this.checkIdentity(reprojErr / faceScalePx)) {
+      // Applied by the next call: the result below shares this fitter's buffers.
+      this.newFacePending = true;
+    }
 
     return {
       pcaExpression383: this.pcaExpression383,

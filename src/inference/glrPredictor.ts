@@ -54,7 +54,7 @@ const BOOTSTRAP_REFINE_SIGMA_THRESHOLD = 0.28;
  * Browser-side runner for Google's GLR v4 (`glr_head_small` / ViT Edge XXS).
  *
  * Primary WebGPU path: Zero-dependency static-graph Pure WGSL FP16 engine
- * (`WgslGlrSession` — 131 dispatches in 1 GPUCommandEncoder + 1 GPUComputePassEncoder,
+ * (`WgslGlrSession` — about 130 dispatches in 1 GPUCommandEncoder + 1 GPUComputePassEncoder,
  * zero WASM/JSPI, zero per-frame allocations).
  * Fallback path: ONNX Runtime Web (WebGPU -> WASM SIMD) for devices without `shader-f16`.
  */

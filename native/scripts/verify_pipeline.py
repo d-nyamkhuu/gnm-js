@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """
-End-to-end Milestone 2 verification:
-  1. Verifies pure-NumPy `OpenXRExpressionMapper` vs `ai_edge_litert` (target max_err < 1e-4)
-  2. Runs full FaceRoiTracker -> GmrTrtEngine (FP16) -> OpenXRExpressionMapper
+End-to-end verification, exiting with status 1 if a check fails:
+  1. Verifies pure-NumPy `OpenXRExpressionMapper` vs `ai_edge_litert` (max_err <= --max-mapper-err)
+  2. Runs full FaceRoiTracker -> GmrTrtEngine -> OpenXRExpressionMapper
      -> OpenXRSignalPostprocessor -> OpenXRAvatarDriver -> ModernGLAvatarRenderer (headless)
      on image_01.jpg (Bloop), image_03.jpg (Ribbit), and 30 frames of clip_01.mp4
+     and checks that a face is found, all outputs are finite, the expected expression
+     dominates and the avatar is actually drawn
   3. Saves offscreen rendered PNGs for visual inspection
 """
 
@@ -25,15 +27,20 @@ REPO_ROOT = NATIVE_DIR.parent
 if str(NATIVE_DIR) not in sys.path:
     sys.path.insert(0, str(NATIVE_DIR))
 
-from app.face_roi import FaceRoiTracker
-from app.gl_renderer import ModernGLAvatarRenderer
-from app.glb_avatar import GlbAvatar, OpenXRAvatarDriver
-from app.openxr_mapper import OPENXR_EXPRESSION_NAMES, OpenXRExpressionMapper, OpenXRSignalPostprocessor
-from app.tracker_worker import default_mapper_path
-from app.trt_gmr import GmrTrtEngine, default_gmr_cache_dir, discover_engines
+from gnm_native.app.face_roi import FaceRoiTracker
+from gnm_native.app.gl_renderer import ModernGLAvatarRenderer
+from gnm_native.app.glb_avatar import GlbAvatar, OpenXRAvatarDriver
+from gnm_native.app.openxr_mapper import OPENXR_EXPRESSION_NAMES, OpenXRExpressionMapper, OpenXRSignalPostprocessor
+from gnm_native.app.paths import default_mapper_path
+from gnm_native.app.trt_gmr import GmrTrtEngine, default_gmr_cache_dir, discover_engines
 
 
-def verify_mapper_vs_litert(mapper_path: Path, ref_npz: dict[str, np.ndarray]) -> None:
+def require(ok: bool, message: str) -> None:
+    if not ok:
+        raise SystemExit(f"FAILED: {message}")
+
+
+def verify_mapper_vs_litert(mapper_path: Path, ref_npz: dict[str, np.ndarray], max_err: float) -> None:
     from ai_edge_litert.interpreter import Interpreter
 
     print("=== 1. Verify OpenXRExpressionMapper vs ai_edge_litert ===")
@@ -52,9 +59,9 @@ def verify_mapper_vs_litert(mapper_path: Path, ref_npz: dict[str, np.ndarray]) -
         got, ms = mapper.map(expr[0])
         max_e = float(np.max(np.abs(got - ref)))
         mean_e = float(np.mean(np.abs(got - ref)))
-        worst = max(worst, max_e)
+        worst = float(np.maximum(worst, max_e))  # np.maximum keeps NaN
         print(f"  {stem}: map={ms:.3f} ms | max_err={max_e:.3e} | mean_err={mean_e:.3e}")
-    assert worst < 1e-3, f"Mapper error too large: {worst}"
+    require(worst <= max_err, f"mapper error {worst:.3e} is above {max_err:g}")
     print(f"  PASS (worst max_err={worst:.3e})\n")
 
 
@@ -70,21 +77,23 @@ def render_offscreen_png(
     img = np.frombuffer(raw, dtype=np.uint8).reshape(h, w, 4)[::-1, :, :3]
     out_path.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(img).save(out_path)
+    require(float(img.std()) > 5.0, f"{out_path.name} is blank")
     print(f"  Saved render -> {out_path} ({w}x{h})")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--max-mapper-err", type=float, default=1e-4)
     args = parser.parse_args()
 
     cache_dir = default_gmr_cache_dir()
     mapper_path = default_mapper_path()
     ref_npz = dict(np.load(cache_dir / "tflite_ref.npz"))
-    verify_mapper_vs_litert(mapper_path, ref_npz)
+    verify_mapper_vs_litert(mapper_path, ref_npz, args.max_mapper_err)
 
     print("=== 2. Full Offscreen Pipeline + 3D Renders ===")
-    engines = discover_engines(cache_dir)
+    engines = [p for p in discover_engines(cache_dir) if "glr" not in p.name]
     if not engines:
         raise FileNotFoundError(f"No TensorRT engines found in {cache_dir}")
     engine_path = engines[0]
@@ -101,19 +110,21 @@ def main() -> None:
     renderer = ModernGLAvatarRenderer(ctx)
 
     cases = [
-        ("image_01.jpg", "avatar1.glb", "verify_bloop_img01.png"),
-        ("image_03.jpg", "avatar2.glb", "verify_ribbit_img03.png"),
+        # image, avatar, output, a channel that is clearly active in the photo
+        ("image_01.jpg", "avatar1.glb", "verify_bloop_img01.png", "OuterBrowRaiserL"),
+        ("image_03.jpg", "avatar2.glb", "verify_ribbit_img03.png", "JawDrop"),
     ]
     try:
-        for img_name, av_name, out_png in cases:
+        for img_name, av_name, out_png, active in cases:
             bgr = cv2.imread(str(REPO_ROOT / "public/samples" / img_name))
-            assert bgr is not None
+            require(bgr is not None, f"cannot read {img_name}")
             roi.reset()
             post.reset()
             crop_u8, bbox = roi.crop(bgr, static_image=True)
-            pred = engine.infer(crop_u8, static_image=True)
+            require(crop_u8 is not None, f"no face found in {img_name}")
+            pred = engine.infer(crop_u8, static_image=True, crop_rect=bbox, image_size=(bgr.shape[1], bgr.shape[0]))
             raw_oxr, map_ms = mapper.map(pred.expression_383)
-            final_oxr = post.process(raw_oxr, pred.left_eye_rotvec, pred.right_eye_rotvec, enabled=True, smoothing_alpha=0.0)
+            final_oxr = post.process(raw_oxr, pred.left_eye_rotvec, pred.right_eye_rotvec, enabled=True, smoothing_alpha=0.0, static_image=True)
 
             top3 = [(OPENXR_EXPRESSION_NAMES[i], round(float(final_oxr[i]), 3)) for i in np.argsort(final_oxr)[::-1][:4]]
             print(
@@ -121,6 +132,13 @@ def main() -> None:
                 f"trt={pred.infer_ms:.2f}ms map={map_ms:.2f}ms "
                 f"head_deg={np.round(np.degrees(pred.head_rotvec), 1).tolist()} top={top3}"
             )
+
+            require(
+                bool(np.isfinite(final_oxr).all() and np.isfinite(pred.head_rotvec).all()),
+                f"non-finite tracking output for {img_name}",
+            )
+            value = float(final_oxr[OPENXR_EXPRESSION_NAMES.index(active)])
+            require(value > 0.3, f"{active} should be active in {img_name}, got {value:.3f}")
 
             avatar = GlbAvatar.load(REPO_ROOT / "public/avatars" / av_name)
             driver = OpenXRAvatarDriver(avatar, mirror=True, smoothing=0.0)
@@ -141,8 +159,9 @@ def main() -> None:
             ok, bgr = cap.read()
             if not ok:
                 break
-            crop_u8, _ = roi.crop(bgr, static_image=False)
-            pred = engine.infer(crop_u8, static_image=False)
+            crop_u8, bbox = roi.crop(bgr, static_image=False)
+            require(crop_u8 is not None, f"face lost in video frame {n}")
+            pred = engine.infer(crop_u8, static_image=False, crop_rect=bbox, image_size=(bgr.shape[1], bgr.shape[0]))
             raw_oxr, _ = mapper.map(pred.expression_383)
             final_oxr = post.process(raw_oxr, pred.left_eye_rotvec, pred.right_eye_rotvec, enabled=True, smoothing_alpha=0.25)
             driver.apply_frame(final_oxr, pred.head_rotvec, pred.left_eye_rotvec, pred.right_eye_rotvec, immediate=False)
@@ -151,6 +170,7 @@ def main() -> None:
             trt_sum += pred.infer_ms
             n += 1
         cap.release()
+        require(n == 30, f"only {n} of 30 video frames could be read")
         elapsed = time.perf_counter() - t_all
         print(f"  {n} frames in {elapsed:.2f}s -> {n / elapsed:.1f} e2e FPS (avg TRT={trt_sum / n:.2f} ms)")
     finally:

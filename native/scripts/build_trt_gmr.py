@@ -4,7 +4,9 @@ Build TensorRT 11.5 strongly-typed engines for `gmr_head`:
   1. Mixed-precision FP16 (`gmr_head_fp16.onnx` -> `gmr_head_fp16.engine`)
      - Entire ViT-Large + cross-attention decoder in FP16
      - Final 4 regression heads + 6D-rotation / softplus-Z decode in FP32
-  2. Mixed-precision INT8+FP16 (`gmr_head_int8_qdq.onnx` -> `gmr_head_int8.engine`)
+  2. With --mode int8: plain INT8+FP16 (`gmr_head_int8_qdq.onnx` -> `gmr_head_int8.engine`)
+     - The rejected baseline of the ablation in docs/tensorrt-optimization.md, kept for comparison.
+       It misses the INT8 accuracy limits. Use build_smoothquant_int8.py for a usable INT8 engine.
      - 240 heavy backbone/decoder FC MatMuls quantized to symmetric per-channel INT8 (Q/DQ)
      - Attention BMM, LayerNorm, Softmax, Gelu, Conv, residuals in FP16
      - Final 4 regression heads + 6D-rotation / softplus-Z decode in FP32
@@ -16,42 +18,16 @@ or BuilderFlag.FP16/INT8), so precision is encoded directly in the ONNX graph.
 from __future__ import annotations
 
 import argparse
-import os
 import time
 from pathlib import Path
 
-import cv2
 import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
-import tensorrt as trt
 
-
-def default_cache_dir() -> Path:
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        return Path(local_app_data) / "gnm-native-cache" / "gmr_head"
-    return Path.home() / ".cache" / "gnm-native-cache" / "gmr_head"
-
-
-def save_onnx_external(model: onnx.ModelProto, onnx_path: Path) -> None:
-    data_name = onnx_path.name + ".data"
-    data_path = onnx_path.parent / data_name
-    if data_path.exists():
-        data_path.unlink()
-    onnx.save_model(
-        model,
-        str(onnx_path),
-        save_as_external_data=True,
-        all_tensors_to_one_file=True,
-        location=data_name,
-        size_threshold=1024,
-        convert_attribute=False,
-    )
-    print(
-        f"  Saved {onnx_path.name} ({onnx_path.stat().st_size / 1e6:.2f} MB) + "
-        f"{data_name} ({data_path.stat().st_size / 1e6:.2f} MB)"
-    )
+from _common import default_cache_root, invalidate, is_fresh, mark_fresh, save_onnx_external
+from evaluate_accuracy import add_check_args, build_checked_engine
+from sample_frames import collect_calib_frames
 
 
 def find_head_subgraph(model: onnx.ModelProto) -> tuple[set[int], list[str], set[str]]:
@@ -238,72 +214,6 @@ def convert_backbone_to_fp16(
     return entry_tensors, head_fc_names
 
 
-def collect_calibration_frames(max_frames: int = 80) -> list[np.ndarray]:
-    """
-    Collect diverse 252x252 UINT8 RGB calibration crops from bundled samples
-    (clip_01.mp4 + image_01.jpg + image_03.jpg) with light scale/flip/brightness jitter.
-    """
-    raw_crops: list[np.ndarray] = []
-
-    # 1. Sample images with multi-crop + flip + brightness variants
-    for p in [Path("public/samples/image_01.jpg"), Path("public/samples/image_03.jpg")]:
-        if not p.exists():
-            continue
-        bgr = cv2.imread(str(p))
-        if bgr is None:
-            continue
-        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-        h, w = rgb.shape[:2]
-        base = min(h, w)
-        for scale in [1.0, 0.88, 0.78]:
-            side = int(base * scale)
-            y0 = (h - side) // 2
-            x0 = (w - side) // 2
-            crop = cv2.resize(rgb[y0 : y0 + side, x0 : x0 + side], (252, 252), interpolation=cv2.INTER_LINEAR)
-            raw_crops.append(crop)
-            raw_crops.append(cv2.flip(crop, 1))
-
-    # 2. Evenly spaced frames from clip_01.mp4
-    vid_path = Path("public/samples/clip_01.mp4")
-    if vid_path.exists():
-        cap = cv2.VideoCapture(str(vid_path))
-        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        for idx in range(total):
-            ok, bgr = cap.read()
-            if not ok:
-                break
-            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-            h, w = rgb.shape[:2]
-            side = min(h, w)
-            # Slightly varied vertical framing to cover head translation
-            y_off = int((h - side) * (0.25 if idx % 3 == 0 else (0.5 if idx % 3 == 1 else 0.7)))
-            x_off = (w - side) // 2
-            crop = cv2.resize(rgb[y_off : y_off + side, x_off : x_off + side], (252, 252), interpolation=cv2.INTER_LINEAR)
-            raw_crops.append(crop)
-        cap.release()
-
-    if not raw_crops:
-        raise RuntimeError("No calibration images/video found under public/samples/")
-
-    # Subsample evenly to max_frames
-    if len(raw_crops) > max_frames:
-        idxs = np.linspace(0, len(raw_crops) - 1, max_frames, dtype=int)
-        selected = [raw_crops[i] for i in idxs]
-    else:
-        selected = raw_crops
-
-    # Add light brightness/contrast variation to half of frames for activation range coverage
-    rng = np.random.default_rng(42)
-    out: list[np.ndarray] = []
-    for i, c in enumerate(selected):
-        if i % 4 == 3:
-            alpha = float(rng.uniform(0.85, 1.15))
-            beta = float(rng.uniform(-12.0, 12.0))
-            c = np.clip(c.astype(np.float32) * alpha + beta, 0, 255).astype(np.uint8)
-        out.append(c[None, ...])
-    return out
-
-
 def build_int8_qdq_onnx(
     fp32_onnx_path: Path,
     out_qdq_fp16_onnx: Path,
@@ -342,7 +252,7 @@ def build_int8_qdq_onnx(
         + ")..."
     )
 
-    frames = collect_calibration_frames(max_frames=calib_frames)
+    frames = collect_calib_frames(252, calib_frames)
     print(f"  Prepared {len(frames)} calibration crops (252x252 UINT8 RGB)")
 
     class GmrCalibReader(CalibrationDataReader):
@@ -392,86 +302,47 @@ def build_int8_qdq_onnx(
     convert_backbone_to_fp16(qdq_fp32_path, out_qdq_fp16_onnx, skip_qdq_scale_cast=False)
 
 
-def build_trt_engine(
-    onnx_path: Path,
-    engine_path: Path,
-    workspace_mb: int = 1024,
-    enable_tf32: bool = True,
-) -> float:
-    """
-    Compile an ONNX model into a TensorRT 11.5 strongly-typed engine (.engine)
-    with capped builder workspace for 4 GB laptop GPUs.
-    """
-    print(f"\nBuilding TensorRT 11.5 engine: {onnx_path.name} -> {engine_path.name} (workspace={workspace_mb} MiB)...")
-    t0 = time.perf_counter()
-    logger = trt.Logger(trt.Logger.WARNING)
-    builder = trt.Builder(logger)
-    network = builder.create_network(0)  # TRT 11.5: strongly typed by default
-    parser = trt.OnnxParser(network, logger)
-
-    ok = parser.parse_from_file(str(onnx_path))
-    if not ok:
-        errors = [str(parser.get_error(i)) for i in range(parser.num_errors)]
-        raise RuntimeError("TensorRT ONNX parse failed:\n" + "\n".join(errors))
-
-    print(f"  Parsed network: {network.num_layers} layers, {network.num_inputs} inputs, {network.num_outputs} outputs")
-    for i in range(network.num_inputs):
-        inp = network.get_input(i)
-        print(f"    IN  {inp.name}: {inp.dtype} {tuple(inp.shape)}")
-    for i in range(network.num_outputs):
-        out = network.get_output(i)
-        print(f"    OUT {out.name}: {out.dtype} {tuple(out.shape)}")
-
-    config = builder.create_builder_config()
-    config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, workspace_mb * 1024 * 1024)
-    if not enable_tf32 and hasattr(trt.BuilderFlag, "TF32"):
-        config.clear_flag(trt.BuilderFlag.TF32)
-
-    serialized = builder.build_serialized_network(network, config)
-    if serialized is None:
-        raise RuntimeError(f"TensorRT failed to build engine for {onnx_path}")
-
-    engine_path.write_bytes(serialized)
-    elapsed = time.perf_counter() - t0
-    size_mb = engine_path.stat().st_size / (1024 * 1024)
-    print(f"  Built {engine_path.name} in {elapsed:.1f}s ({size_mb:.2f} MB)")
-    return elapsed
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build TensorRT FP16 and INT8 engines for gmr_head")
-    parser.add_argument("--cache-dir", type=Path, default=default_cache_dir())
-    parser.add_argument("--mode", choices=["all", "fp16", "int8"], default="all")
+    parser.add_argument("--cache-dir", type=Path, default=default_cache_root() / "gmr_head")
+    parser.add_argument("--mode", choices=["all", "fp16", "int8"], default="fp16")
     parser.add_argument("--workspace-mb", type=int, default=1024)
-    parser.add_argument("--calib-frames", type=int, default=48)
+    parser.add_argument("--calib-frames", type=int, default=48, help="Only for --mode int8")
     parser.add_argument("--calib-method", choices=["percentile", "minmax"], default="percentile")
     parser.add_argument("--quantize-bmm", action="store_true")
-    parser.add_argument("--skip-onnx-gen", action="store_true")
+    parser.add_argument("--skip-onnx-gen", action="store_true", help="Reuse the FP16/INT8 ONNX if it is up to date")
+    add_check_args(parser)
     args = parser.parse_args()
 
     cache_dir: Path = args.cache_dir
     fp32_onnx = cache_dir / "gmr_head_fp32.onnx"
-    fp16_onnx = cache_dir / "gmr_head_fp16.onnx"
-    fp16_engine = cache_dir / "gmr_head_fp16.engine"
-    int8_qdq_onnx = cache_dir / "gmr_head_int8_qdq.onnx"
-    int8_engine = cache_dir / "gmr_head_int8.engine"
+    code = Path(__file__)
+    if not fp32_onnx.exists():
+        raise SystemExit(f"Missing {fp32_onnx}; run convert_gmr_to_onnx.py first.")
+
+    def build(tag: str, precision: str, onnx_path: Path, settings: dict, make_onnx) -> None:
+        engine_path = cache_dir / f"gmr_head_{tag}.engine"
+        sources = [fp32_onnx, code]
+        if args.skip_onnx_gen and is_fresh(onnx_path, sources, settings):
+            print(f"Reusing {onnx_path.name}: its FP32 source and settings are unchanged.")
+        else:
+            invalidate(onnx_path)
+            make_onnx()
+            mark_fresh(onnx_path, sources, settings)
+        build_checked_engine(onnx_path, engine_path, "gmr", precision, cache_dir, args.workspace_mb, args)
 
     if args.mode in ("all", "fp16"):
-        if not args.skip_onnx_gen or not fp16_onnx.exists():
-            convert_backbone_to_fp16(fp32_onnx, fp16_onnx)
-        build_trt_engine(fp16_onnx, fp16_engine, workspace_mb=args.workspace_mb)
+        fp16_onnx = cache_dir / "gmr_head_fp16.onnx"
+        build("fp16", "fp16", fp16_onnx, {}, lambda: convert_backbone_to_fp16(fp32_onnx, fp16_onnx))
 
     if args.mode in ("all", "int8"):
-        if not args.skip_onnx_gen or not int8_qdq_onnx.exists():
-            build_int8_qdq_onnx(
-                fp32_onnx,
-                int8_qdq_onnx,
-                cache_dir,
-                calib_frames=args.calib_frames,
-                quantize_bmm=args.quantize_bmm,
-                calib_method=args.calib_method,
-            )
-        build_trt_engine(int8_qdq_onnx, int8_engine, workspace_mb=args.workspace_mb)
+        qdq_onnx = cache_dir / "gmr_head_int8_qdq.onnx"
+        options = {
+            "calib_frames": args.calib_frames,
+            "quantize_bmm": args.quantize_bmm,
+            "calib_method": args.calib_method,
+        }
+        build("int8", "int8", qdq_onnx, options, lambda: build_int8_qdq_onnx(fp32_onnx, qdq_onnx, cache_dir, **options))
 
 
 if __name__ == "__main__":

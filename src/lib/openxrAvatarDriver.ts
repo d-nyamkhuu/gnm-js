@@ -29,7 +29,10 @@ export interface AvatarDriverOptions {
    * or index `[0..67]`.
    */
   blendshapeMap?: Record<string, string | number>;
-  /** Custom neck/head split fractions `[neckBase, neckMid, head]` (default `[0.2, 0.3, 0.5]`). */
+  /**
+   * Custom neck/head split fractions `[neckBase, neckMid, head]` (default `[0.2, 0.3, 0.5]`).
+   * The share of a joint the rig does not have is spread over the ones it does.
+   */
   neckFractions?: readonly [number, number, number];
 }
 
@@ -43,6 +46,9 @@ export interface AvatarBindStats {
 interface BoneSlot {
   bone: THREE.Object3D;
   restQuat: THREE.Quaternion;
+  /** Rest orientation of the bone's parent relative to the avatar root, and its inverse. */
+  parentRest: THREE.Quaternion;
+  parentRestInv: THREE.Quaternion;
 }
 
 interface MorphBinding {
@@ -118,15 +124,69 @@ export const ARKIT_NAME_TO_OPENXR_INDEX: Readonly<Record<string, number>> = {
   tongueout: 63,
 };
 
-const DEFAULT_BONE_PATTERNS: readonly (readonly string[])[] = [
-  ['cn_neckbase_jnt', 'neck_base', 'neckbase', 'neck_01', 'neck01'],
-  ['cn_neckmid_jnt', 'neck_mid', 'neckmid', 'neck_02', 'neck02', 'mixamorig:neck', 'mixamorigneck', 'neck'],
-  ['cn_head_jnt', 'm_head', 'mixamorig:head', 'mixamorighead', 'head'],
-  ['lf_eye_jnt', 'l_eye', 'eye_l', 'left_eye', 'lefteye', 'eyeball_l', 'l_eyeball'],
-  ['rt_eye_jnt', 'r_eye', 'eye_r', 'right_eye', 'righteye', 'eyeball_r', 'r_eyeball'],
-];
+/** Words that mark helper joints next to a real head, neck or eye bone. */
+const HELPER_TOKENS = new Set([
+  'end', 'top', 'tip', 'nub', 'effector', 'ik', 'pole', 'target', 'ctrl', 'control', 'socket',
+  'brow', 'lid', 'lash', 'upper', 'lower', 'inner', 'outer', 'corner', 'master', 'roll',
+]);
+const LEFT_TOKENS = new Set(['l', 'lf', 'lt', 'left']);
+const RIGHT_TOKENS = new Set(['r', 'rt', 'right']);
 
-const IGNORED_BONE_SUFFIXES = ['_end', 'headtop', 'headtop_end', 'effector'];
+/** `mixamorig:LeftEye`, `CC_Base_L_Eye`, `eyeball_l` -> lowercase words without digits. */
+function nameTokens(name: string): string[] {
+  return name
+    .replace(/mixamorig\d*:?/i, '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .replace(/(left|right)(?=eye)/g, '$1 ')
+    .split(/[^a-z]+/)
+    .filter(Boolean);
+}
+
+function depthOf(obj: THREE.Object3D): number {
+  let depth = 0;
+  for (let p = obj.parent; p; p = p.parent) depth++;
+  return depth;
+}
+
+/**
+ * Finds `[neckBase, neckMid, head, leftEye, rightEye]` by whole words in the joint names, so
+ * `LeftEyebrow` is not an eye and a `Wolf3D_Head` mesh is not the head joint.
+ */
+function discoverBones(objects: THREE.Object3D[]): (THREE.Object3D | null)[] {
+  // Prefer skeleton joints, then plain groups. Unskinned rigs may only have rigid meshes.
+  const bones = objects.filter((o) => (o as THREE.Bone).isBone);
+  const groups = objects.filter((o) => !(o as THREE.Mesh).isMesh);
+  const named = (pool: THREE.Object3D[]) =>
+    pool
+      .map((obj) => ({ obj, tokens: nameTokens(obj.name) }))
+      .filter(({ tokens }) => !tokens.some((t) => HELPER_TOKENS.has(t)));
+  const pools = (bones.length > 0 ? [bones] : [groups, objects]).map(named);
+  type Candidate = ReturnType<typeof named>[number];
+
+  const search = (match: (tokens: string[]) => boolean): Candidate[] => {
+    for (const pool of pools) {
+      const found = pool.filter(({ tokens }) => match(tokens));
+      // The plainest name wins, then the joint closest to the root.
+      found.sort((a, b) => a.tokens.length - b.tokens.length || depthOf(a.obj) - depthOf(b.obj));
+      if (found.length > 0) return found;
+    }
+    return [];
+  };
+  const isEye = (tokens: string[]) => tokens.includes('eye') || tokens.includes('eyeball');
+  const has = (tokens: string[], side: Set<string>) => tokens.some((t) => side.has(t));
+
+  const head = search((t) => t.includes('head'))[0]?.obj ?? null;
+  const leftEye = search((t) => isEye(t) && has(t, LEFT_TOKENS))[0]?.obj ?? null;
+  const rightEye = search((t) => isEye(t) && has(t, RIGHT_TOKENS))[0]?.obj ?? null;
+
+  const necks = search((t) => t.some((w) => w.startsWith('neck')))
+    .map(({ obj }) => obj)
+    .sort((a, b) => depthOf(a) - depthOf(b));
+  const neckBase = necks.length > 1 ? necks[0] : null;
+  const neckMid = necks.length > 1 ? necks[1] : (necks[0] ?? null);
+  return [neckBase, neckMid, head, leftEye, rightEye];
+}
 
 const MIRROR_INDEX_MAP = new Int16Array(68);
 (() => {
@@ -154,6 +214,11 @@ const MIRROR_INDEX_MAP = new Int16Array(68);
   swapEyeLook(OpenXRIdx.EYES_LOOK_DOWN_L, OpenXRIdx.EYES_LOOK_DOWN_R);
 })();
 
+/** Swaps left and right channels, as `OpenXRAvatarDriver` does for selfie cameras. */
+export function mirrorOpenXrWeights(weights: Float32Array): Float32Array {
+  return Float32Array.from(MIRROR_INDEX_MAP, (source) => weights[source] ?? 0);
+}
+
 /**
  * Reusable Three.js character driver that binds ANY rigged `THREE.Object3D`
  * (Khronos OpenXR 68, Apple ARKit 52 / Ready Player Me / Blender, or custom-named rigs)
@@ -163,7 +228,7 @@ export class OpenXRAvatarDriver {
   private readonly root: THREE.Object3D;
   private readonly boneSlots: (BoneSlot | null)[] = [null, null, null, null, null];
   private readonly morphBindings: MorphBinding[] = [];
-  private readonly neckFractions: readonly [number, number, number];
+  private readonly neckFractions: readonly number[];
 
   private readonly lidFollow: boolean;
   private readonly lipSeal: boolean;
@@ -190,7 +255,6 @@ export class OpenXRAvatarDriver {
     this.lidFollow = avatarRoot.userData.gnm_lid_follow === true;
     this.lipSeal = avatarRoot.userData.gnm_lip_seal === true;
     this.mirror = options.mirror ?? true;
-    this.neckFractions = options.neckFractions ?? [0.2, 0.3, 0.5];
     const alpha = options.smoothing ?? 0.35;
     this.smoothingLerp = Math.max(0.18, Math.min(0.9, 1 - alpha * 0.72));
 
@@ -206,6 +270,7 @@ export class OpenXRAvatarDriver {
       options.bones?.rightEye,
     ];
 
+    const discovered = discoverBones(allObjects);
     for (let slot = 0; slot < 5; slot++) {
       let found: THREE.Object3D | null = null;
       const ov = overrideSlots[slot];
@@ -216,20 +281,15 @@ export class OpenXRAvatarDriver {
         found =
           allObjects.find((o) => o.name === ov || normalizeName(o.name) === targetNorm) ?? null;
       } else {
-        for (const pat of DEFAULT_BONE_PATTERNS[slot]) {
-          found =
-            allObjects.find((o) => {
-              const n = o.name.toLowerCase();
-              if (!n || IGNORED_BONE_SUFFIXES.some((s) => n.endsWith(s))) return false;
-              return n === pat || n.includes(pat);
-            }) ?? null;
-          if (found) break;
-        }
+        found = discovered[slot];
       }
-      if (found) {
-        this.boneSlots[slot] = { bone: found, restQuat: found.quaternion.clone() };
-      }
+      if (found) this.boneSlots[slot] = this.makeSlot(found);
     }
+
+    const fractions = options.neckFractions ?? [0.2, 0.3, 0.5];
+    const total = fractions[0] + fractions[1] + fractions[2];
+    const present = fractions.reduce((sum, f, slot) => sum + (this.boneSlots[slot] ? f : 0), 0);
+    this.neckFractions = fractions.map((f) => (present > 0 ? (f * total) / present : 0));
 
     // 2. Build custom blendshape lookup table
     const customNormMap = new Map<string, number>();
@@ -284,6 +344,29 @@ export class OpenXRAvatarDriver {
       matchedBones: this.boneSlots.filter(Boolean).length,
       hasEyeBones: Boolean(this.boneSlots[3] && this.boneSlots[4]),
     };
+  }
+
+  private makeSlot(bone: THREE.Object3D): BoneSlot {
+    const parentRest = new THREE.Quaternion();
+    for (let p = bone.parent; p && p !== this.root; p = p.parent) parentRest.premultiply(p.quaternion);
+    return {
+      bone,
+      restQuat: bone.quaternion.clone(),
+      parentRest,
+      parentRestInv: parentRest.clone().invert(),
+    };
+  }
+
+  /**
+   * Turns a joint from its rest pose by a rotation given in the avatar's own axes (Y up, facing
+   * +Z), whichever way the joint's local axes point.
+   */
+  private rotateFromRest(slot: BoneSlot, rotation: THREE.Quaternion): void {
+    slot.bone.quaternion
+      .copy(slot.parentRestInv)
+      .multiply(rotation)
+      .multiply(slot.parentRest)
+      .multiply(slot.restQuat);
   }
 
   eyePositions(): [THREE.Vector3, THREE.Vector3] | null {
@@ -452,21 +535,11 @@ export class OpenXRAvatarDriver {
     for (let slot = 0; slot < 3; slot++) {
       const entry = this.boneSlots[slot];
       if (!entry) continue;
-      const frac =
-        slot === 2 && !this.boneSlots[0] && !this.boneSlots[1] ? 1.0 : this.neckFractions[slot];
-      this.tmpQuat.setFromAxisAngle(this.tmpAxis, totalAngle * frac);
-      entry.bone.quaternion.copy(entry.restQuat).multiply(this.tmpQuat);
+      this.tmpQuat.setFromAxisAngle(this.tmpAxis, totalAngle * this.neckFractions[slot]);
+      this.rotateFromRest(entry, this.tmpQuat);
     }
 
-    if (this.boneSlots[3]) {
-      this.boneSlots[3].bone.quaternion
-        .copy(this.boneSlots[3].restQuat)
-        .multiply(this.currentLeftEyeQuat);
-    }
-    if (this.boneSlots[4]) {
-      this.boneSlots[4].bone.quaternion
-        .copy(this.boneSlots[4].restQuat)
-        .multiply(this.currentRightEyeQuat);
-    }
+    if (this.boneSlots[3]) this.rotateFromRest(this.boneSlots[3], this.currentLeftEyeQuat);
+    if (this.boneSlots[4]) this.rotateFromRest(this.boneSlots[4], this.currentRightEyeQuat);
   }
 }

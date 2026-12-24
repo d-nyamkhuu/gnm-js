@@ -18,15 +18,17 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from app.face_roi import FaceRoiTracker, default_yunet_path
-from app.openxr_mapper import (
+from .app.face_roi import FaceRoiTracker, default_yunet_path
+from .app.imageio import read_image_bgr
+from .app.openxr_mapper import (
+    OPENXR_BLENDSHAPE_COUNT,
     OPENXR_EXPRESSION_NAMES,
     OpenXRExpressionMapper,
     OpenXRSignalPostprocessor,
 )
-from app.trt_glr import GlrTrtEngine
-from app.trt_gmr import GmrTrtEngine, discover_engines
-from app.trt_runtime import default_mapper_path
+from .app.trt_glr import GlrTrtEngine
+from .app.trt_gmr import GmrTrtEngine, discover_engines
+from .app.paths import default_mapper_path
 
 TrackerMode = Literal["auto", "gmr", "glr"]
 ActiveMode = Literal["gmr", "glr"]
@@ -41,7 +43,12 @@ def openxr_weights_to_dict(weights: np.ndarray) -> dict[str, float]:
 
 @dataclass
 class TrackingFrame:
-    """Canonical per-frame output from `GnmTrtTracker.predict()` / `stream()`."""
+    """
+    Canonical per-frame output from `GnmTrtTracker.predict()` / `stream()`.
+
+    `valid` is False when no face was found. The network is not run then: weights, expression
+    and rotations are zero, and `identity_253`, `landmarks_2d` and `bbox_xywh` are None.
+    """
 
     valid: bool
     mode: ActiveMode
@@ -63,13 +70,17 @@ class TrackingFrame:
     vram_total_mb: float
     engine_name: str
 
+    @property
+    def landmarks_image(self) -> np.ndarray | None:
+        """GLR landmarks in source-image pixels, or None (GMR mode or no face)."""
+        if self.landmarks_2d is None or self.bbox_xywh is None:
+            return None
+        x, y, side, _ = self.bbox_xywh
+        return self.landmarks_2d * (side / GlrTrtEngine.roi_size) + np.array([x, y], dtype=np.float32)
+
     def openxr_dict(self) -> dict[str, float]:
         """Return all 68 OpenXR blendshapes as a JSON-friendly dictionary."""
         return openxr_weights_to_dict(self.openxr_weights)
-
-
-def _default_gnm_data_dir() -> Path:
-    return Path(__file__).resolve().parent.parent.parent / "public" / "data"
 
 
 def _is_glr_engine(engine_path: Path) -> bool:
@@ -99,11 +110,7 @@ def _select_engine(mode: TrackerMode, engine: str | Path | None) -> Path:
 
 def _coerce_bgr(image: TrackableImage, color_order: Literal["bgr", "rgb"]) -> np.ndarray:
     if isinstance(image, (str, Path)):
-        p = Path(image)
-        bgr = cv2.imread(str(p))
-        if bgr is None:
-            raise FileNotFoundError(f"Failed to read image: {p}")
-        return bgr
+        return read_image_bgr(image)
 
     if isinstance(image, Image.Image):
         rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
@@ -128,6 +135,9 @@ class GnmTrtTracker:
 
     Must be created, called, and closed on the same thread (CUDA affinity).
     Supports `with GnmTrtTracker(...) as tracker:` for automatic GPU cleanup.
+
+    `gnm_data_dir` (GLR only) is the folder with `gnm_v4_landmarks.json` / `.bin`. It defaults
+    to `$GNM_DATA_DIR`, then the source checkout, then `<cache root>/gnm_data`.
     """
 
     def __init__(
@@ -142,7 +152,7 @@ class GnmTrtTracker:
         smoothing: float = 0.25,
         detect_interval: int = 2,
     ) -> None:
-        self._gnm_data_dir = Path(gnm_data_dir) if gnm_data_dir is not None else _default_gnm_data_dir()
+        self._gnm_data_dir = Path(gnm_data_dir) if gnm_data_dir is not None else None
         self._mapper_path = Path(mapper_path) if mapper_path is not None else default_mapper_path()
         if not self._mapper_path.exists():
             raise FileNotFoundError(
@@ -162,20 +172,50 @@ class GnmTrtTracker:
         )
         self._engine: GmrTrtEngine | GlrTrtEngine | None = None
         self._closed = False
+        self._had_face = False
         self._load_engine(_select_engine(mode, engine))
 
+    def _create_engine(self, engine_path: Path) -> GmrTrtEngine | GlrTrtEngine:
+        if _is_glr_engine(engine_path):
+            engine: GmrTrtEngine | GlrTrtEngine = GlrTrtEngine(engine_path, self._gnm_data_dir)
+            self._roi.set_roi_config(448, "constant")
+        else:
+            engine = GmrTrtEngine(engine_path)
+            self._roi.set_roi_config(252, "replicate")
+        return engine
+
     def _load_engine(self, engine_path: Path) -> None:
+        previous: Path | None = None
+        neutral = None
         if self._engine is not None:
+            # Free the old engine first: two of them may not fit in GPU memory together.
+            previous, neutral = self._engine.engine_path, self._engine.export_neutral()
             self._engine.close()
             self._engine = None
-        if _is_glr_engine(engine_path):
-            self._roi.set_roi_config(448, "constant")
-            self._engine = GlrTrtEngine(engine_path, self._gnm_data_dir)
-        else:
-            self._roi.set_roi_config(252, "replicate")
-            self._engine = GmrTrtEngine(engine_path)
         self._roi.reset()
         self._post.reset()
+        try:
+            self._engine = self._create_engine(engine_path)
+        except Exception as exc:
+            if previous is None:
+                raise
+            try:
+                self._engine = self._create_engine(previous)
+            except Exception as restore_exc:
+                raise RuntimeError(
+                    f"Could not load {engine_path.name} ({exc}) nor reload {previous.name} ({restore_exc}). "
+                    "Call set_engine() with a working engine."
+                ) from exc
+            if neutral is not None:
+                self._engine.import_neutral(neutral)
+            raise RuntimeError(f"Could not load {engine_path.name}: {exc}. Still using {previous.name}.") from exc
+
+    def _require_engine(self) -> GmrTrtEngine | GlrTrtEngine:
+        if self._closed:
+            raise RuntimeError("GnmTrtTracker is closed")
+        if self._engine is None:
+            raise RuntimeError("No TensorRT engine is loaded. Call set_engine() with a working engine.")
+        return self._engine
 
     @property
     def mode(self) -> ActiveMode:
@@ -183,12 +223,14 @@ class GnmTrtTracker:
 
     @property
     def engine_path(self) -> Path:
-        if self._engine is None:
-            raise RuntimeError("GnmTrtTracker is closed")
-        return self._engine.engine_path
+        return self._require_engine().engine_path
 
     def set_engine(self, engine: str | Path) -> None:
-        """Hot-swap to another TensorRT `.engine` file on the same CUDA thread."""
+        """
+        Hot-swap to another TensorRT `.engine` file on the same CUDA thread.
+
+        If it cannot be loaded, the previous engine is loaded again and RuntimeError is raised.
+        """
         if self._closed:
             raise RuntimeError("GnmTrtTracker is closed")
         self._load_engine(_select_engine("auto", engine))
@@ -199,33 +241,43 @@ class GnmTrtTracker:
             raise RuntimeError("GnmTrtTracker is closed")
         self._load_engine(_select_engine(mode, None))
 
-    def calibrate_neutral(self) -> None:
-        """Zero current head and eye pose as neutral."""
-        if self._engine is not None:
-            self._engine.calibrate_neutral()
+    def calibrate_neutral(self) -> bool:
+        """
+        Use the head and eye pose of the last tracked face as neutral, for streams and photos.
+
+        Returns False, changing nothing, when no face has been tracked yet.
+        """
+        return self._engine.calibrate_neutral() if self._engine is not None else False
 
     def clear_neutral(self) -> None:
         """Clear neutral pose offset."""
         if self._engine is not None:
             self._engine.clear_neutral()
 
-    def reset(self) -> None:
-        """Reset temporal filters, ROI hysteresis, and neutral calibration."""
+    def reset(self, *, keep_neutral: bool = False) -> None:
+        """Reset temporal filters, face shape, ROI, and (unless `keep_neutral`) the neutral calibration."""
         self._roi.reset()
         self._post.reset()
         if self._engine is not None:
-            self._engine.reset_tracker()
+            self._engine.reset_tracker(keep_neutral=keep_neutral)
 
     def predict(
         self,
         image: TrackableImage,
         *,
-        static_image: bool = False,
+        static_image: bool | None = None,
         color_order: Literal["bgr", "rgb"] = "bgr",
     ) -> TrackingFrame:
-        """Run end-to-end ROI + TensorRT + OpenXR mapping on one image frame."""
-        if self._closed or self._engine is None:
-            raise RuntimeError("GnmTrtTracker is closed")
+        """
+        Run end-to-end ROI + TensorRT + OpenXR mapping on one image frame.
+
+        `static_image=True` treats the image as an independent photo: no smoothing, and nothing
+        carried over from or to other images except a neutral pose set with `calibrate_neutral()`.
+        By default file paths are photos and arrays / PIL images are frames of a stream.
+        """
+        engine = self._require_engine()
+        if static_image is None:
+            static_image = isinstance(image, (str, Path))
 
         t_all = time.perf_counter()
         bgr = _coerce_bgr(image, color_order)
@@ -234,8 +286,19 @@ class GnmTrtTracker:
         crop_u8, bbox = self._roi.crop(bgr, static_image=static_image)
         roi_ms = (time.perf_counter() - t_roi) * 1000.0
 
-        pred = self._engine.infer(crop_u8, static_image=static_image)
-        is_glr = isinstance(self._engine, GlrTrtEngine)
+        if crop_u8 is None or bbox is None:
+            if not static_image and self._had_face:
+                # Whoever appears next may be someone else: drop face shape and filters.
+                engine.notify_tracking_lost()
+                self._post.reset()
+                self._had_face = False
+            return self._no_face_frame(engine, roi_ms, (time.perf_counter() - t_all) * 1000.0)
+        self._had_face = not static_image
+
+        pred = engine.infer(
+            crop_u8, static_image=static_image, crop_rect=bbox, image_size=(bgr.shape[1], bgr.shape[0])
+        )
+        is_glr = isinstance(engine, GlrTrtEngine)
         fit_ms = pred.fit_ms if is_glr else 0.0  # type: ignore[union-attr]
 
         raw_oxr, map_ms = self._mapper.map(pred.expression_383)
@@ -244,12 +307,13 @@ class GnmTrtTracker:
             pred.left_eye_rotvec,
             pred.right_eye_rotvec,
             enabled=self.postprocess,
-            smoothing_alpha=0.0 if static_image else self.smoothing,
+            smoothing_alpha=self.smoothing,
+            static_image=static_image,
         )
         total_ms = (time.perf_counter() - t_all) * 1000.0
 
         return TrackingFrame(
-            valid=bbox is not None,
+            valid=True,
             mode="glr" if is_glr else "gmr",
             openxr_weights=final_oxr,
             expression_383=pred.expression_383,
@@ -267,7 +331,32 @@ class GnmTrtTracker:
             total_ms=total_ms,
             vram_used_mb=pred.vram_used_mb,
             vram_total_mb=pred.vram_total_mb,
-            engine_name=self._engine.engine_path.name,
+            engine_name=engine.engine_path.name,
+        )
+
+    @staticmethod
+    def _no_face_frame(engine: GmrTrtEngine | GlrTrtEngine, roi_ms: float, total_ms: float) -> TrackingFrame:
+        vram_used_mb, vram_total_mb = engine.vram_mb()
+        return TrackingFrame(
+            valid=False,
+            mode="glr" if isinstance(engine, GlrTrtEngine) else "gmr",
+            openxr_weights=np.zeros(OPENXR_BLENDSHAPE_COUNT, dtype=np.float32),
+            expression_383=np.zeros(383, dtype=np.float32),
+            identity_253=None,
+            head_rotvec=np.zeros(3, dtype=np.float32),
+            left_eye_rotvec=np.zeros(3, dtype=np.float32),
+            right_eye_rotvec=np.zeros(3, dtype=np.float32),
+            translation=np.zeros(3, dtype=np.float32),
+            landmarks_2d=None,
+            bbox_xywh=None,
+            infer_ms=0.0,
+            roi_ms=roi_ms,
+            fit_ms=0.0,
+            map_ms=0.0,
+            total_ms=total_ms,
+            vram_used_mb=vram_used_mb,
+            vram_total_mb=vram_total_mb,
+            engine_name=engine.engine_path.name,
         )
 
     def stream(

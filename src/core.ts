@@ -1,3 +1,4 @@
+/// <reference types="@webgpu/types" preserve="true" />
 /**
  * `gnm-js/core` — Zero-Three.js headless face & OpenXR tracking SDK.
  *
@@ -18,6 +19,7 @@ export {
   type PredictOptions,
   type StreamHandle,
   type TrackableInput,
+  type TrackerBackendInfo,
   type TrackerMode,
   type TrackingFrame,
 } from './lib/gnmTracker';
@@ -31,6 +33,7 @@ export {
 
 export {
   HF_MODEL_URLS,
+  evictCachedBinary,
   fetchCachedBinary,
   resolveAssetUrl,
   resolveAssetUrls,

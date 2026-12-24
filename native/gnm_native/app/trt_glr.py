@@ -15,7 +15,8 @@ from pathlib import Path
 import numpy as np
 
 from .gnm_fitter import GnmLandmarkFitter, GnmLandmarkModel
-from .trt_runtime import TrtBaseRunner, default_cache_root
+from .paths import default_cache_root, resolve_gnm_data_dir
+from .trt_runtime import TrtBaseRunner
 
 
 def default_glr_large_cache_dir() -> Path:
@@ -43,34 +44,66 @@ class GlrTrtEngine(TrtBaseRunner):
     roi_size = 448
     padding_mode = "constant"
 
-    def __init__(self, engine_path: Path, gnm_data_dir: Path) -> None:
-        self.model = GnmLandmarkModel(gnm_data_dir)
+    def __init__(self, engine_path: Path, gnm_data_dir: str | Path | None = None) -> None:
+        self.model = GnmLandmarkModel(resolve_gnm_data_dir(gnm_data_dir))
         self.fitter = GnmLandmarkFitter(self.model)
         super().__init__(engine_path)
 
-    def calibrate_neutral(self) -> None:
-        self.fitter.calibrate_neutral()
+    def calibrate_neutral(self) -> bool:
+        return self.fitter.calibrate_neutral()
 
     def clear_neutral(self) -> None:
         self.fitter.clear_neutral()
 
-    def reset_tracker(self) -> None:
-        self.fitter.reset()
+    def export_neutral(self) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+        return self.fitter.export_neutral()
 
-    def infer(self, image_u8: np.ndarray, static_image: bool = False) -> GlrPrediction:
+    def import_neutral(self, neutral: tuple[np.ndarray, np.ndarray, np.ndarray]) -> None:
+        self.fitter.import_neutral(neutral)
+
+    def notify_tracking_lost(self) -> None:
+        # Stricter than the web app, which keeps the shape until the next face is seen not to fit.
+        self.fitter.forget_face()
+
+    def reset_tracker(self, keep_neutral: bool = False) -> None:
+        self.fitter.reset(keep_neutral=keep_neutral)
+
+    def infer(
+        self,
+        image_u8: np.ndarray,
+        static_image: bool = False,
+        crop_rect: tuple[int, int, int, int] | None = None,
+        image_size: tuple[int, int] | None = None,
+    ) -> GlrPrediction:
+        """
+        Run the network on a 448x448 crop and fit the GNM head to its landmarks.
+
+        `crop_rect` (x, y, side, side) and `image_size` (width, height) place the crop in the
+        source image. The fit then uses full-image pixels with the camera centre at the image
+        centre, as the web app does. Without them it assumes the crop is the whole image, which
+        skews the head angle of a face away from the centre.
+        """
         infer_ms = self.execute("image", image_u8)
 
         coords = self._outputs["landmarks_pixel"][1][0].astype(np.float32, copy=True)  # [729, 2]
         variances = self._outputs["landmarks_variances"][1][0, :, 0].astype(np.float32, copy=True)  # [729]
         sigmas = np.sqrt(np.maximum(variances, 0.0))
 
-        if static_image:
-            self.fitter.reset()
+        if crop_rect is not None and image_size is not None:
+            x, y, side, _ = crop_rect
+            scale = side / float(self.roi_size)
+            fit_coords = coords * scale + np.array([x, y], dtype=np.float32)
+            fit_sigmas = sigmas * scale
+            img_w, img_h = image_size
+        else:
+            fit_coords, fit_sigmas = coords, sigmas
+            img_w = img_h = self.roi_size
+
         fit = self.fitter.fit(
-            coords,
-            sigmas,
-            img_w=float(self.roi_size),
-            img_h=float(self.roi_size),
+            fit_coords,
+            fit_sigmas,
+            img_w=float(img_w),
+            img_h=float(img_h),
             calibrate_identity=True,
             temporal_smoothness=0.0 if static_image else 0.25,
             static_refine=static_image,

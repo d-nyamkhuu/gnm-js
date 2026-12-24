@@ -47,15 +47,19 @@
   },
   "scripts": {
     "dev": "vite --host",
+    "test": "npm run test:sdk && npm run test:avatars && npm run test:types",
     "test:avatars": "node scripts/test_avatars.mjs",
+    "test:sdk": "node scripts/test_sdk.mjs",
+    "test:types": "npm run build:lib && node scripts/test_package_types.mjs",
     "build": "tsc --noEmit && vite build",
-    "build:lib": "vite build --config vite.lib.config.ts && tsc -p tsconfig.lib.json",
+    "build:lib": "vite build --config vite.lib.config.ts && tsc -p tsconfig.lib.json && node scripts/fix_type_imports.mjs",
     "prepack": "npm run build:lib",
     "preview": "vite preview --host",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.5.0",
+    "@webgpu/types": "^0.1.74",
     "onnxruntime-web": "^1.31.1"
   },
   "peerDependencies": {

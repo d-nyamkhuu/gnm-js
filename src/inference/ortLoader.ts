@@ -3,6 +3,7 @@ import type * as OrtTypes from 'onnxruntime-web/webgpu';
 export type OrtModule = typeof OrtTypes;
 
 let cachedOrtPromise: Promise<OrtModule> | null = null;
+let cachedWasmPromise: Promise<OrtModule> | null = null;
 let loadedVariant: 'jspi' | 'asyncify' = 'asyncify';
 
 /**
@@ -25,7 +26,23 @@ export function getLoadedOrtVariant(): 'jspi' | 'asyncify' {
   return loadedVariant;
 }
 
-export async function loadOrtModule(): Promise<OrtModule> {
+/**
+ * Loads the plain multi-threaded CPU build. ONNX Runtime fixes its thread count the first
+ * time its WASM starts, so this must be a different module instance from the WebGPU build:
+ * otherwise a CPU fallback after a WebGPU attempt stays on that attempt's single thread.
+ */
+function loadOrtWasmModule(): Promise<OrtModule> {
+  cachedWasmPromise ??= (import('onnxruntime-web/wasm') as unknown as Promise<OrtModule>).catch(
+    (err) => {
+      cachedWasmPromise = null;
+      throw err;
+    }
+  );
+  return cachedWasmPromise;
+}
+
+export async function loadOrtModule(kind: 'webgpu' | 'wasm' = 'webgpu'): Promise<OrtModule> {
+  if (kind === 'wasm') return loadOrtWasmModule();
   if (cachedOrtPromise) return cachedOrtPromise;
 
   cachedOrtPromise = (async () => {

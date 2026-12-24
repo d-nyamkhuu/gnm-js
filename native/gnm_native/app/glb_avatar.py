@@ -2,10 +2,15 @@
 Binary glTF 2.0 (.glb) avatar loader (with sparse & dense morph targets, morph normals,
 vertex colors, UVs, embedded PNG textures, PBR materials, and scene extras) plus
 OpenXRAvatarDriver ported from `src/lib/openxrAvatarDriver.ts`.
+
+Node transforms (TRS or matrix) and skins (up to 4 joints per vertex, blended on the CPU) are
+applied. Files that need an extension this loader cannot decode are rejected; other
+unsupported features are listed in `GlbAvatar.warnings`.
 """
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import math
@@ -38,6 +43,44 @@ _TYPE_COUNT = {
     "MAT3": 9,
     "MAT4": 16,
 }
+
+
+# Extensions a file may *require* and still be shown correctly (or close: materials are simplified).
+_SUPPORTED_REQUIRED_EXTENSIONS = {"KHR_mesh_quantization", "KHR_materials_unlit", "KHR_texture_transform"}
+
+
+def _decompose_matrix(m: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, bool]:
+    """Split a 4x4 matrix into translation, quaternion (xyzw) and scale. Last value: False if it has shear."""
+    t = m[:3, 3].astype(np.float32)
+    a = m[:3, :3].astype(np.float64)
+    s = np.linalg.norm(a, axis=0)
+    if np.linalg.det(a) < 0.0:
+        s[0] = -s[0]
+    r = a / np.where(np.abs(s) > 1e-12, s, 1.0)
+    q = _mat3_to_quat(r)
+    s = s.astype(np.float32)
+    exact = bool(np.allclose(mat4_trs(t, q, s)[:3, :3], a, atol=1e-3 * max(1e-6, float(np.max(np.abs(a))))))
+    return t, q, s, exact
+
+
+def _mat3_to_quat(r: np.ndarray) -> np.ndarray:
+    """Quaternion (xyzw) of a rotation matrix, stable for every angle."""
+    k = np.array(
+        [
+            [r[0, 0] - r[1, 1] - r[2, 2], r[0, 1] + r[1, 0], r[0, 2] + r[2, 0], r[2, 1] - r[1, 2]],
+            [r[0, 1] + r[1, 0], r[1, 1] - r[0, 0] - r[2, 2], r[1, 2] + r[2, 1], r[0, 2] - r[2, 0]],
+            [r[0, 2] + r[2, 0], r[1, 2] + r[2, 1], r[2, 2] - r[0, 0] - r[1, 1], r[1, 0] - r[0, 1]],
+            [r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1], r[0, 0] + r[1, 1] + r[2, 2]],
+        ],
+        dtype=np.float64,
+    )
+    _, vecs = np.linalg.eigh(k / 3.0)
+    q = vecs[:, -1]
+    return (q if q[3] >= 0.0 else -q).astype(np.float32)
+
+
+def _quat_conj(q: np.ndarray) -> np.ndarray:
+    return np.array([-q[0], -q[1], -q[2], q[3]], dtype=np.float32)
 
 
 def _norm_name(raw: str) -> str:
@@ -108,7 +151,66 @@ _DEFAULT_BONE_PATTERNS: tuple[tuple[str, ...], ...] = (
     ("lf_eye_jnt", "l_eye", "eye_l", "left_eye", "lefteye", "eyeball_l", "l_eyeball"),
     ("rt_eye_jnt", "r_eye", "eye_r", "right_eye", "righteye", "eyeball_r", "r_eyeball"),
 )
-_IGNORED_BONE_SUFFIXES = ("_end", "headtop", "headtop_end", "effector")
+_NOT_A_BONE_TOKENS = {"end", "top", "nub", "ik", "target", "effector", "ctrl"}
+_NOT_AN_EYE_TOKENS = _NOT_A_BONE_TOKENS | {"brow", "eyebrow", "lid", "eyelid", "lash", "eyelash", "lashes", "socket"}
+_LEFT_TOKENS = {"l", "lf", "left"}
+_RIGHT_TOKENS = {"r", "rt", "right"}
+
+
+def _name_tokens(name: str) -> list[str]:
+    """Split a bone name into lower-case words: `mixamorig:LeftEye_01` -> left, eye, 1."""
+    base = re.sub(r"^mixamorig\d*", "", name.rsplit(":", 1)[-1], flags=re.IGNORECASE)
+    words = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", base)
+    tokens: list[str] = []
+    for word in (w.lower() for w in words):
+        # Words run together: "lefteye", "neckbase", "headtop"
+        m = re.fullmatch(r"(left|right)?(eyeball|eye|neck|head)(base|mid|top|end|left|right)?", word)
+        tokens += [g for g in m.groups() if g] if m else [str(int(word)) if word.isdigit() else word]
+    return tokens
+
+
+def _bone_slot(name: str) -> int | None:
+    """Skeleton slot a name stands for: 0 neck base, 1 neck, 2 head, 3 left eye, 4 right eye."""
+    t = set(_name_tokens(name))
+    if t & {"eye", "eyeball"}:
+        if t & _NOT_AN_EYE_TOKENS:
+            return None
+        if t & _LEFT_TOKENS:
+            return 3
+        return 4 if t & _RIGHT_TOKENS else None
+    if t & _NOT_A_BONE_TOKENS:
+        return None
+    if "neck" in t:
+        return 0 if t & {"base", "1"} else 1
+    return 2 if "head" in t else None
+
+
+def _find_bones(avatar: "GlbAvatar") -> list["GltfNode | None"]:
+    """
+    Pick the neck, head and eye nodes to rotate.
+
+    Exact known names win. Otherwise joints of a skin are preferred over plain nodes, and a node
+    that carries a mesh is only considered when the file has no skin, so that a mesh called
+    "Wolf3D_Head" is not mistaken for the head bone.
+    """
+    slots: list[GltfNode | None] = [None] * 5
+    plain_first = sorted(avatar.nodes, key=lambda n: n.mesh_index is not None)
+    for slot, patterns in enumerate(_DEFAULT_BONE_PATTERNS):
+        for pat in patterns:
+            slots[slot] = slots[slot] or next((n for n in plain_first if n.name.lower() == pat), None)
+
+    skin_joints = {int(j) for skin in avatar.skins for j in skin.joints}
+    tiers = [
+        [n for n in avatar.nodes if n.index in skin_joints],
+        [n for n in avatar.nodes if n.index not in skin_joints and n.mesh_index is None],
+        [n for n in avatar.nodes if n.mesh_index is not None] if not skin_joints else [],
+    ]
+    for tier in tiers:
+        for node in tier:
+            slot = _bone_slot(node.name)
+            if slot is not None and slots[slot] is None:
+                slots[slot] = node
+    return slots
 
 
 def _build_mirror_map() -> np.ndarray:
@@ -173,6 +275,9 @@ class GltfPrimitive:
     target_names: list[str] = field(default_factory=list)
     # Precomputed active mapping: list of (openxr_idx, morph_idx)
     openxr_bindings: list[tuple[int, int]] = field(default_factory=list)
+    # Skinning: joint slots (into the node's skin) and normalized weights
+    joints: np.ndarray | None = None  # [V, 4] int32
+    weights: np.ndarray | None = None  # [V, 4] float32
     # Runtime blended vertex arrays (owned by primitive for zero-alloc updates)
     cur_positions: np.ndarray | None = None
     cur_normals: np.ndarray | None = None
@@ -199,7 +304,15 @@ class GltfNode:
     scale: np.ndarray
     children: list[int]
     mesh_index: int | None
+    skin_index: int | None = None
+    parent: int | None = None
     world_matrix: np.ndarray = field(default_factory=lambda: np.eye(4, dtype=np.float32))
+
+
+@dataclass
+class GltfSkin:
+    joints: np.ndarray  # [J] int32 node indices
+    inverse_bind: np.ndarray  # [J, 4, 4] float32
 
 
 @dataclass
@@ -212,6 +325,28 @@ class GlbAvatar:
     materials: list[GltfMaterial]
     textures_rgba: list[np.ndarray]  # list of [H, W, 4] uint8 (flipped bottom-up or top-down as loaded)
     extras: dict
+    skins: list[GltfSkin] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    def is_skinned(self, node: GltfNode, prim: GltfPrimitive) -> bool:
+        return node.skin_index is not None and prim.joints is not None and prim.weights is not None
+
+    def skin_vertices(self, node: GltfNode, prim: GltfPrimitive) -> tuple[np.ndarray, np.ndarray]:
+        """
+        World-space positions and normals of a skinned primitive in its current pose.
+
+        Per glTF, the transform of the node holding the mesh is ignored for skinned meshes.
+        """
+        assert node.skin_index is not None and prim.joints is not None and prim.weights is not None
+        skin = self.skins[node.skin_index]
+        joint_m = np.stack([self.nodes[j].world_matrix for j in skin.joints]) @ skin.inverse_bind  # [J, 4, 4]
+        m = np.einsum("vk,vkij->vij", prim.weights, joint_m[prim.joints][:, :, :3, :], optimize=True)  # [V, 3, 4]
+        pos = prim.cur_positions if prim.cur_positions is not None else prim.positions
+        nrm = prim.cur_normals if prim.cur_normals is not None else prim.normals
+        out_p = np.einsum("vij,vj->vi", m[:, :, :3], pos) + m[:, :, 3]
+        out_n = np.einsum("vij,vj->vi", m[:, :, :3], nrm)
+        out_n /= np.maximum(np.linalg.norm(out_n, axis=1, keepdims=True), 1e-8)
+        return out_p.astype(np.float32), out_n.astype(np.float32)
 
     def update_world_matrices(self) -> None:
         def visit(idx: int, parent_m: np.ndarray) -> None:
@@ -247,6 +382,17 @@ class GlbAvatar:
                 bin_bytes = chunk
 
         gltf = json.loads(json_bytes.decode("utf-8"))
+        warnings: list[str] = []
+        unsupported = sorted(set(gltf.get("extensionsRequired", [])) - _SUPPORTED_REQUIRED_EXTENSIONS)
+        if unsupported:
+            raise ValueError(
+                f"{path.name} needs glTF extensions that are not supported: {', '.join(unsupported)}. "
+                "Export it again without mesh or texture compression."
+            )
+        if "KHR_texture_transform" in gltf.get("extensionsUsed", []):
+            warnings.append("texture offset/scale is ignored")
+        if any("uri" in b for b in gltf.get("buffers", [])):
+            raise ValueError(f"{path.name} refers to external buffer files; export it as a single .glb")
         buffer_views = gltf.get("bufferViews", [])
         accessors = gltf.get("accessors", [])
 
@@ -258,6 +404,11 @@ class GlbAvatar:
             n_comp = _TYPE_COUNT[acc["type"]]
             elem_bytes = dtype.itemsize * n_comp
 
+            if comp_type == 5126 or not acc.get("normalized", False):
+                scale = 0.0
+            else:
+                scale = float(np.iinfo(dtype).max)
+
             if "bufferView" in acc:
                 bv = buffer_views[acc["bufferView"]]
                 bv_off = int(bv.get("byteOffset", 0))
@@ -268,10 +419,9 @@ class GlbAvatar:
                     arr = np.frombuffer(bin_bytes, dtype=dtype, count=count * n_comp, offset=start).copy()
                     arr = arr.reshape(count, n_comp) if n_comp > 1 else arr
                 else:
-                    out = np.empty((count, n_comp), dtype=dtype)
-                    for k in range(count):
-                        row = np.frombuffer(bin_bytes, dtype=dtype, count=n_comp, offset=start + k * stride)
-                        out[k] = row
+                    out = np.ndarray(
+                        (count, n_comp), dtype=dtype, buffer=bin_bytes, offset=start, strides=(stride, dtype.itemsize)
+                    ).copy()
                     arr = out if n_comp > 1 else out[:, 0]
             else:
                 arr = np.zeros((count, n_comp) if n_comp > 1 else (count,), dtype=dtype)
@@ -296,22 +446,35 @@ class GlbAvatar:
                     arr = arr.copy()
                     arr[sp_idx] = sp_val
 
+            if scale:  # normalized integers -> [0, 1] or [-1, 1]
+                arr = np.maximum(arr.astype(np.float32) / scale, -1.0)
             return arr
 
         # Decode embedded images / textures
         images_rgba: list[np.ndarray] = []
         for img_def in gltf.get("images", []):
-            bv = buffer_views[img_def["bufferView"]]
-            start = int(bv.get("byteOffset", 0))
-            end = start + int(bv["byteLength"])
-            pil_img = Image.open(io.BytesIO(bin_bytes[start:end])).convert("RGBA")
+            uri = img_def.get("uri", "")
+            if "bufferView" in img_def:
+                bv = buffer_views[img_def["bufferView"]]
+                start = int(bv.get("byteOffset", 0))
+                img_bytes = bin_bytes[start : start + int(bv["byteLength"])]
+            elif uri.startswith("data:") and ";base64," in uri:
+                img_bytes = base64.b64decode(uri.split(";base64,", 1)[1])
+            else:
+                warnings.append(f"external texture {uri!r} is not loaded")
+                images_rgba.append(np.full((1, 1, 4), 255, dtype=np.uint8))
+                continue
+            pil_img = Image.open(io.BytesIO(img_bytes)).convert("RGBA")
             images_rgba.append(np.asarray(pil_img, dtype=np.uint8))
 
         textures_rgba: list[np.ndarray] = []
         for tex_def in gltf.get("textures", []):
-            src_idx = int(tex_def.get("source", 0))
-            if 0 <= src_idx < len(images_rgba):
-                textures_rgba.append(images_rgba[src_idx])
+            src_idx = tex_def.get("source")
+            if src_idx is not None and 0 <= int(src_idx) < len(images_rgba):
+                textures_rgba.append(images_rgba[int(src_idx)])
+            else:  # keep indices aligned with the material references
+                warnings.append("a texture in an unsupported format is not shown")
+                textures_rgba.append(np.full((1, 1, 4), 255, dtype=np.uint8))
 
         # Materials
         materials: list[GltfMaterial] = []
@@ -342,6 +505,9 @@ class GlbAvatar:
             t_names = list(m_def.get("extras", {}).get("targetNames", []))
             prims: list[GltfPrimitive] = []
             for p_def in m_def.get("primitives", []):
+                if int(p_def.get("mode", 4)) != 4:
+                    warnings.append(f"mesh {m_def.get('name', '?')!r} has parts that are not triangle lists; skipped")
+                    continue
                 attrs = p_def["attributes"]
                 pos_arr = read_accessor(attrs["POSITION"]).astype(np.float32)
                 v_cnt = len(pos_arr)
@@ -387,6 +553,15 @@ class GlbAvatar:
                         if nrm_deltas is not None and "NORMAL" in td:
                             nrm_deltas[ti] = read_accessor(td["NORMAL"]).astype(np.float32).reshape(-1)
 
+                joints = weights = None
+                if "JOINTS_0" in attrs and "WEIGHTS_0" in attrs:
+                    joints = read_accessor(attrs["JOINTS_0"]).astype(np.int32)
+                    weights = read_accessor(attrs["WEIGHTS_0"]).astype(np.float32)
+                    total = weights.sum(axis=1, keepdims=True)
+                    weights = weights / np.where(total > 1e-8, total, 1.0)
+                    if "JOINTS_1" in attrs:
+                        warnings.append("only 4 of the joints per vertex are used")
+
                 prims.append(
                     GltfPrimitive(
                         positions=np.ascontiguousarray(pos_arr),
@@ -400,6 +575,8 @@ class GlbAvatar:
                         morph_pos_deltas=pos_deltas,
                         morph_nrm_deltas=nrm_deltas,
                         target_names=t_names,
+                        joints=joints,
+                        weights=weights,
                         cur_positions=pos_arr.copy() if pos_deltas is not None else None,
                         cur_normals=nrm_arr.copy() if nrm_deltas is not None else None,
                     )
@@ -412,6 +589,10 @@ class GlbAvatar:
             t = np.array(n_def.get("translation", [0.0, 0.0, 0.0]), dtype=np.float32)
             r = np.array(n_def.get("rotation", [0.0, 0.0, 0.0, 1.0]), dtype=np.float32)
             s = np.array(n_def.get("scale", [1.0, 1.0, 1.0]), dtype=np.float32)
+            if "matrix" in n_def:  # column-major, replaces TRS
+                t, r, s, exact = _decompose_matrix(np.array(n_def["matrix"], dtype=np.float64).reshape(4, 4).T)
+                if not exact:
+                    warnings.append(f"node {n_def.get('name', idx)!r} has a sheared matrix; shear is ignored")
             nodes.append(
                 GltfNode(
                     index=idx,
@@ -422,8 +603,22 @@ class GlbAvatar:
                     scale=s,
                     children=[int(c) for c in n_def.get("children", [])],
                     mesh_index=int(n_def["mesh"]) if "mesh" in n_def else None,
+                    skin_index=int(n_def["skin"]) if "skin" in n_def and "mesh" in n_def else None,
                 )
             )
+        for node in nodes:
+            for ch in node.children:
+                nodes[ch].parent = node.index
+
+        skins: list[GltfSkin] = []
+        for s_def in gltf.get("skins", []):
+            skin_joints = np.array(s_def["joints"], dtype=np.int32)
+            if "inverseBindMatrices" in s_def:
+                ibm = read_accessor(s_def["inverseBindMatrices"]).astype(np.float32).reshape(-1, 4, 4)
+                ibm = ibm.transpose(0, 2, 1)  # column-major -> row-major
+            else:
+                ibm = np.tile(np.eye(4, dtype=np.float32), (len(skin_joints), 1, 1))
+            skins.append(GltfSkin(joints=skin_joints, inverse_bind=ibm[: len(skin_joints)]))
 
         scene_idx = int(gltf.get("scene", 0))
         scene = gltf.get("scenes", [{}])[scene_idx]
@@ -440,6 +635,8 @@ class GlbAvatar:
             materials=materials,
             textures_rgba=textures_rgba,
             extras=extras,
+            skins=skins,
+            warnings=list(dict.fromkeys(warnings)),
         )
         avatar.update_world_matrices()
         return avatar
@@ -474,20 +671,16 @@ class OpenXRAvatarDriver:
         self.current_right_eye_q = quat_identity()
 
         # Bind 5 skeleton slots: neckBase, neckMid, head, leftEye, rightEye
-        self.bone_slots: list[GltfNode | None] = [None] * 5
-        for slot in range(5):
-            for pat in _DEFAULT_BONE_PATTERNS[slot]:
-                found = None
-                for node in avatar.nodes:
-                    low = node.name.lower()
-                    if not low or any(low.endswith(sfx) for sfx in _IGNORED_BONE_SUFFIXES):
-                        continue
-                    if low == pat or pat in low:
-                        found = node
-                        break
-                if found is not None:
-                    self.bone_slots[slot] = found
-                    break
+        self.bone_slots: list[GltfNode | None] = _find_bones(avatar)
+
+        # Rest rotation of each bone's parent in model space. Tracked rotations are given in model
+        # axes, so they are converted into the parent's frame before being applied.
+        self._parent_rest_q: list[np.ndarray] = [self._rest_world_quat(n) for n in self.bone_slots]
+
+        # Share of the head rotation per slot, renormalized over the bones that exist.
+        fracs = [f if n is not None else 0.0 for f, n in zip(neck_fractions, self.bone_slots[:3])]
+        total = sum(fracs)
+        self._slot_fractions = [f / total if total > 0.0 else 0.0 for f in fracs]
 
         # Bind morph targets per primitive & compact non-zero deltas for instant CPU blending
         self.morph_prims: list[GltfPrimitive] = []
@@ -535,6 +728,23 @@ class OpenXRAvatarDriver:
         self.matched_morphs = max_matched
         self.matched_bones = sum(1 for b in self.bone_slots if b is not None)
         self.morph_dirty = True
+
+    def _rest_world_quat(self, node: GltfNode | None) -> np.ndarray:
+        """Model-space rest rotation of the parent of `node`."""
+        q = quat_identity()
+        parent = node.parent if node is not None else None
+        while parent is not None:
+            q = quat_mul(self.avatar.nodes[parent].rest_quat, q)
+            parent = self.avatar.nodes[parent].parent
+        return q
+
+    def _pose_bone(self, slot: int, model_q: np.ndarray) -> None:
+        """Rotate a bone from its rest pose by `model_q`, expressed in model axes."""
+        node = self.bone_slots[slot]
+        if node is not None:
+            p = self._parent_rest_q[slot]
+            local = quat_mul(_quat_conj(p), quat_mul(model_q, p))
+            node.quat = quat_mul(local, node.rest_quat)
 
     def set_mirror(self, mirror: bool) -> None:
         self.mirror = bool(mirror)
@@ -661,17 +871,9 @@ class OpenXRAvatarDriver:
             axis = np.array([0.0, 1.0, 0.0], dtype=np.float32)
 
         for slot in range(3):
-            node = self.bone_slots[slot]
-            if node is None:
-                continue
-            frac = 1.0 if (slot == 2 and self.bone_slots[0] is None and self.bone_slots[1] is None) else self.neck_fractions[slot]
-            dq = quat_from_axis_angle(axis, total_angle * frac)
-            node.quat = quat_mul(node.rest_quat, dq)
-
-        if self.bone_slots[3] is not None:
-            self.bone_slots[3].quat = quat_mul(self.bone_slots[3].rest_quat, self.current_left_eye_q)
-        if self.bone_slots[4] is not None:
-            self.bone_slots[4].quat = quat_mul(self.bone_slots[4].rest_quat, self.current_right_eye_q)
+            self._pose_bone(slot, quat_from_axis_angle(axis, total_angle * self._slot_fractions[slot]))
+        self._pose_bone(3, self.current_left_eye_q)
+        self._pose_bone(4, self.current_right_eye_q)
 
         self.avatar.update_world_matrices()
         self.morph_dirty = True

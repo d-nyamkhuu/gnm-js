@@ -7,7 +7,8 @@ Writes:
   - iphone16pro_benchmarks.png       (numbers from docs/web-architecture.md)
   - rtx3050_tensorrt_benchmarks.png  (numbers from docs/tensorrt-optimization.md)
 
-When a benchmark changes, update the docs table and the data below together.
+This script measures nothing: it draws the values recorded in those tables. When a benchmark
+changes, update the docs table and the data below together.
 Requires Pillow. Drawn at 2x and downsampled for clean edges.
 """
 
@@ -149,10 +150,10 @@ def draw_rtx3050(path: str) -> None:
                 ("+ FlashAttention", "43 of 43 attention blocks fused", 19.49, 51.3),
                 ("+ SmoothQuant INT8", "634 MB engine", 16.48, 60.7),
             ],
-            "callout": ("Just clears 60 FPS", [
+            "callout": ("About 60 FPS", [
                 "Engine is 29% smaller (897 → 634 MB)",
-                "Uses 1.59 GB of the 4 GB VRAM",
-                "Avatar error vs FP32: 0.0038–0.0045",
+                "Takes 650 MB of the 4 GB GPU memory",
+                "Mean avatar error 0.0058 (FP16: 0.0004)",
             ]),
         },
         {
@@ -165,8 +166,8 @@ def draw_rtx3050(path: str) -> None:
             ],
             "callout": ("Biggest gain, still under 30 FPS", [
                 "Engine is 29% smaller (759 → 540 MB)",
-                "Uses 1.55 GB of the 4 GB VRAM",
-                "Mean error: 0.40 → 0.47–0.52 px",
+                "Takes 608 MB of the 4 GB GPU memory",
+                "Mean landmark error: 0.41 → 0.53 px",
             ]),
         },
     ]
@@ -175,7 +176,7 @@ def draw_rtx3050(path: str) -> None:
         [("FlashAttention + SmoothQuant INT8 ", HEADLINE), ("cut latency 1.6–2.2×", FOCUS),
          (" on a 4 GB laptop GPU", HEADLINE)],
         "TensorRT 11.5 inference latency per frame (ms, shorter is better)  ·  NVIDIA RTX 3050 Laptop, 4 GB",
-        "Source: docs/tensorrt-optimization.md. Warm GPU runs (100 after 20 warmup), including upload, compute and download.",
+        "Source: docs/tensorrt-optimization.md. Warm GPU runs (100 after 20 warmup) with upload and download. Errors are against FP32 TFLite on 14 held-out images.",
     )
 
     x0, px_per_ms = 320, 3.9

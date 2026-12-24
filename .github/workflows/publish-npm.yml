@@ -50,8 +50,8 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Build library bundle & TypeScript declarations
-        run: npm run build:lib
+      - name: Build the library and run all tests
+        run: npm test
 
       - name: Verify core entrypoint has zero Three.js imports
         run: |

@@ -1,3 +1,4 @@
+/// <reference types="@webgpu/types" preserve="true" />
 /**
  * `gnm-js` — Client-Side Real-Time Facial & OpenXR 3D Avatar Tracking Library.
  *
@@ -21,6 +22,7 @@ export {
   type PredictOptions,
   type StreamHandle,
   type TrackableInput,
+  type TrackerBackendInfo,
   type TrackerMode,
   type TrackingFrame,
 } from './lib/gnmTracker';
@@ -28,6 +30,7 @@ export {
 export {
   ARKIT_NAME_TO_OPENXR_INDEX,
   OpenXRAvatarDriver,
+  mirrorOpenXrWeights,
   type AvatarBindStats,
   type AvatarBoneOverrides,
   type AvatarDriverOptions,
@@ -54,6 +57,7 @@ export {
 export { OpenXRExpressionMapper } from './inference/openxrMapper';
 export {
   HF_MODEL_URLS,
+  evictCachedBinary,
   fetchCachedBinary,
   resolveAssetUrl,
   resolveAssetUrls,

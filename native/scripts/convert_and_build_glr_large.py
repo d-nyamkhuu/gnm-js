@@ -10,8 +10,6 @@ strongly-typed FP16 engine (`glr_head_large_fp16.engine`).
 from __future__ import annotations
 
 import argparse
-import os
-import sys
 import time
 from pathlib import Path
 
@@ -19,11 +17,15 @@ import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
-
-from convert_gmr_to_onnx import (  # noqa: E402
+from _common import (
+    VERIFY_IMAGES,
+    default_cache_root,
+    invalidate,
+    is_fresh,
+    mark_fresh,
+    save_onnx_external,
+)
+from convert_gmr_to_onnx import (
     ACT_NONE,
     ACT_RELU,
     ACT_RELU6,
@@ -37,33 +39,7 @@ from convert_gmr_to_onnx import (  # noqa: E402
     TfliteMmapReader,
     calc_same_pads,
 )
-
-
-def default_cache_dir() -> Path:
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        return Path(local_app_data) / "gnm-native-cache" / "glr_head_large"
-    return Path.home() / ".cache" / "gnm-native-cache" / "glr_head_large"
-
-
-def save_onnx_external(model: onnx.ModelProto, onnx_path: Path) -> None:
-    data_name = onnx_path.name + ".data"
-    data_path = onnx_path.parent / data_name
-    if data_path.exists():
-        data_path.unlink()
-    onnx.save_model(
-        model,
-        str(onnx_path),
-        save_as_external_data=True,
-        all_tensors_to_one_file=True,
-        location=data_name,
-        size_threshold=1024,
-        convert_attribute=False,
-    )
-    print(
-        f"  Saved {onnx_path.name} ({onnx_path.stat().st_size / 1e6:.2f} MB) + "
-        f"{data_name} ({data_path.stat().st_size / 1e6:.2f} MB)"
-    )
+from evaluate_accuracy import add_check_args, build_checked_engine
 
 
 def convert_glr_to_onnx(tflite_path: Path) -> tuple[onnx.ModelProto, dict[str, int]]:
@@ -404,6 +380,8 @@ def convert_glr_to_onnx(tflite_path: Path) -> tuple[onnx.ModelProto, dict[str, i
         out_map = {2568: "landmarks_pixel", 2570: "landmarks_variances"}
         graph_outputs = []
         for out_ti, out_name in out_map.items():
+            if out_ti not in reader.outputs:
+                raise RuntimeError(f"Expected output tensor {out_ti} not found in subgraph outputs {reader.outputs}")
             nodes.append(helper.make_node("Identity", [tensor_names[out_ti]], [out_name], name=next_name("Out")))
             graph_outputs.append(helper.make_tensor_value_info(out_name, TensorProto.FLOAT, reader.tensor_shape(out_ti)))
 
@@ -519,7 +497,7 @@ def load_crop_448(img_path: Path) -> np.ndarray:
     return np.asarray(crop, dtype=np.uint8)[None, ...]
 
 
-def verify_fp32_vs_litert(tflite_path: Path, onnx_fp32: Path, ref_path: Path) -> None:
+def verify_fp32_vs_litert(tflite_path: Path, onnx_fp32: Path, ref_path: Path, max_px: float) -> None:
     import onnxruntime as ort
     from ai_edge_litert.interpreter import Interpreter
 
@@ -529,9 +507,8 @@ def verify_fp32_vs_litert(tflite_path: Path, onnx_fp32: Path, ref_path: Path) ->
     sess = ort.InferenceSession(str(onnx_fp32), providers=["CPUExecutionProvider"])
 
     dump: dict[str, np.ndarray] = {}
-    for p in [Path("public/samples/image_01.jpg"), Path("public/samples/image_03.jpg")]:
-        if not p.exists():
-            continue
+    worst_px = 0.0
+    for p in VERIFY_IMAGES:
         arr = load_crop_448(p)
         dump[f"{p.stem}__input_u8"] = arr
 
@@ -549,41 +526,24 @@ def verify_fp32_vs_litert(tflite_path: Path, onnx_fp32: Path, ref_path: Path) ->
         dump[f"{p.stem}__landmarks_variances"] = rv
 
         print(f"  {p.name} (TFLite CPU: {t_tfl:.0f} ms | ORT CPU: {t_ox:.0f} ms):")
-        print(f"    coords max_err={np.max(np.abs(got_c - rc)):.3e} px | mean_err={np.mean(np.abs(got_c - rc)):.3e} px")
+        dist = np.linalg.norm(got_c - rc, axis=-1)
+        worst_px = float(np.maximum(worst_px, dist.max()))  # np.maximum keeps NaN
+        print(f"    coords max_err={dist.max():.3e} px | mean_err={dist.mean():.3e} px (Euclidean)")
         print(f"    vars   max_err={np.max(np.abs(got_v - rv)):.3e} | mean_err={np.mean(np.abs(got_v - rv)):.3e}")
 
     np.savez(ref_path, **dump)
     print(f"  Saved reference outputs -> {ref_path}")
-
-
-def build_trt_fp16_engine(fp16_onnx: Path, engine_path: Path, workspace_mb: int = 1024) -> None:
-    import tensorrt as trt
-
-    print(f"\nBuilding TensorRT 11.5 FP16 engine: {fp16_onnx.name} -> {engine_path.name} (workspace={workspace_mb} MiB)...")
-    t0 = time.perf_counter()
-    logger = trt.Logger(trt.Logger.WARNING)
-    builder = trt.Builder(logger)
-    network = builder.create_network(0)
-    parser = trt.OnnxParser(network, logger)
-    if not parser.parse_from_file(str(fp16_onnx)):
-        errs = [str(parser.get_error(i)) for i in range(parser.num_errors)]
-        raise RuntimeError("TRT ONNX parse failed:\n" + "\n".join(errs))
-
-    print(f"  Parsed {network.num_layers} layers | inputs={network.num_inputs} outputs={network.num_outputs}")
-    config = builder.create_builder_config()
-    config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, workspace_mb * 1024 * 1024)
-    serialized = builder.build_serialized_network(network, config)
-    if serialized is None:
-        raise RuntimeError("TensorRT failed to build glr_head_large_fp16.engine")
-    engine_path.write_bytes(serialized)
-    print(f"  Built {engine_path.name} in {time.perf_counter() - t0:.1f}s ({engine_path.stat().st_size / (1024 * 1024):.2f} MB)")
+    if not worst_px <= max_px:  # also catches NaN
+        raise SystemExit(f"Accuracy check failed: landmark error {worst_px:.3e} px is above {max_px:g} px")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--cache-dir", type=Path, default=default_cache_dir())
+    parser = argparse.ArgumentParser(description="Convert glr_head_large to ONNX and build its FP16 engine")
+    parser.add_argument("--cache-dir", type=Path, default=default_cache_root() / "glr_head_large")
     parser.add_argument("--workspace-mb", type=int, default=1024)
-    parser.add_argument("--skip-verify", action="store_true")
+    parser.add_argument("--force", action="store_true", help="Convert again even if the ONNX files are up to date")
+    parser.add_argument("--max-fp32-px", type=float, default=0.05, help="Largest allowed FP32 ONNX landmark error")
+    add_check_args(parser)
     args = parser.parse_args()
 
     cd: Path = args.cache_dir
@@ -591,9 +551,11 @@ def main() -> None:
     fp32_onnx = cd / "glr_head_large_fp32.onnx"
     fp16_onnx = cd / "glr_head_large_fp16.onnx"
     engine_path = cd / "glr_head_large_fp16.engine"
-    ref_path = cd / "tflite_ref.npz"
+    # The converter code is an input too: a changed converter must not reuse its old output.
+    code = [Path(__file__), Path(__file__).with_name("convert_gmr_to_onnx.py")]
 
-    if not fp32_onnx.exists():
+    if args.force or not is_fresh(fp32_onnx, [tflite_path, *code]):
+        invalidate(fp32_onnx)
         print(f"Converting {tflite_path} -> {fp32_onnx} ...")
         m32, stats = convert_glr_to_onnx(tflite_path)
         print(f"Conversion stats: {stats}")
@@ -601,14 +563,22 @@ def main() -> None:
         del m32
         onnx.checker.check_model(str(fp32_onnx))
         print("ONNX FP32 checker PASSED!")
+        if args.skip_verify:
+            print("NOT VERIFIED against TFLite (--skip-verify); the next run converts again.")
+        else:
+            verify_fp32_vs_litert(tflite_path, fp32_onnx, cd / "tflite_ref.npz", args.max_fp32_px)
+            mark_fresh(fp32_onnx, [tflite_path, *code])
+    else:
+        print(f"Reusing {fp32_onnx.name}: model and converter are unchanged and it passed its check.")
 
-    if not args.skip_verify and not ref_path.exists():
-        verify_fp32_vs_litert(tflite_path, fp32_onnx, ref_path)
-
-    if not fp16_onnx.exists():
+    if args.force or not is_fresh(fp16_onnx, [fp32_onnx, *code]):
+        invalidate(fp16_onnx)
         convert_glr_fp32_to_fp16(fp32_onnx, fp16_onnx)
+        mark_fresh(fp16_onnx, [fp32_onnx, *code])
+    else:
+        print(f"Reusing {fp16_onnx.name}: its FP32 source is unchanged.")
 
-    build_trt_fp16_engine(fp16_onnx, engine_path, workspace_mb=args.workspace_mb)
+    build_checked_engine(fp16_onnx, engine_path, "glr", "fp16", cd, args.workspace_mb, args)
 
 
 if __name__ == "__main__":

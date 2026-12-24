@@ -1229,6 +1229,10 @@ def fuse_transformer_contrib_ops(model: onnx.ModelProto) -> onnx.ModelProto:
     return fused
 
 
+SAMPLES = Path(__file__).resolve().parent.parent / "public" / "samples"
+VERIFY_IMAGES = [SAMPLES / "image_01.jpg", SAMPLES / "image_03.jpg"]
+
+
 def decode_raw_glr(raw_coords: np.ndarray, raw_log_vars: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     a = np.abs(raw_coords)
     clamped = np.minimum(a, 1.9999999)
@@ -1238,7 +1242,10 @@ def decode_raw_glr(raw_coords: np.ndarray, raw_log_vars: np.ndarray) -> tuple[np
     return coords, variances
 
 
-def verify_models(tflite_path: Path, onnx_fp32: Path, onnx_fp16: Path, image_paths: list[Path]) -> None:
+def verify_models(
+    tflite_path: Path, onnx_fp32: Path, onnx_fp16: Path, image_paths: list[Path], limits: dict[str, tuple[float, float]]
+) -> list[str]:
+    """Compare both ONNX models with TFLite and return the accuracy limits that were exceeded."""
     import onnxruntime as ort
     from ai_edge_litert.interpreter import Interpreter
     from PIL import Image
@@ -1256,6 +1263,7 @@ def verify_models(tflite_path: Path, onnx_fp32: Path, onnx_fp16: Path, image_pat
     mean = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 1, 1, 3)
     inv_std = np.array([4.366812229156494, 4.464285373687744, 4.44444465637207], dtype=np.float32).reshape(1, 1, 1, 3)
 
+    failures: list[str] = []
     for img_path in image_paths:
         img = Image.open(img_path).convert("RGB")
         w, h = img.size
@@ -1289,38 +1297,59 @@ def verify_models(tflite_path: Path, onnx_fp32: Path, onnx_fp16: Path, image_pat
 
         print(f"\n=== {img_path.name} ===")
         print(f"TFLite ref: {t_tfl:.1f} ms | median_sigma={ref_sig:.5f}")
-        print(
-            f"ONNX FP32 : {t_32:.1f} ms | median_sigma={sig32:.5f} | "
-            f"coord max_err={np.max(np.abs(c32 - ref_c)):.4f} px, mean_err={np.mean(np.abs(c32 - ref_c)):.5f} px"
-        )
-        print(
-            f"ONNX FP16 : {t_16:.1f} ms | median_sigma={sig16:.5f} | "
-            f"coord max_err={np.max(np.abs(c16 - ref_c)):.4f} px, mean_err={np.mean(np.abs(c16 - ref_c)):.5f} px"
-        )
+        for name, ms, sig, coords in (("FP32", t_32, sig32, c32), ("FP16", t_16, sig16, c16)):
+            err = np.linalg.norm(coords - ref_c, axis=-1)  # Euclidean, 448x448 pixels
+            mean_px, max_px = float(err.mean()), float(err.max())
+            print(
+                f"ONNX {name} : {ms:.1f} ms | median_sigma={sig:.5f} | "
+                f"landmark error max={max_px:.4f} px, mean={mean_px:.5f} px"
+            )
+            mean_limit, max_limit = limits[name]
+            if not (mean_px <= mean_limit and max_px <= max_limit):  # also catches NaN
+                failures.append(
+                    f"{name} on {img_path.name}: mean {mean_px:.4f} px (limit {mean_limit:g}), "
+                    f"max {max_px:.4f} px (limit {max_limit:g})"
+                )
+    return failures
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Convert glr_head_small TFLite to FP32 and FP16 ONNX")
     parser.add_argument("--tflite", type=Path, required=True)
     parser.add_argument("--out-fp32", type=Path, required=True)
     parser.add_argument("--out-fp16", type=Path, required=True)
-    parser.add_argument("--verify-images", type=Path, nargs="*", default=[])
+    parser.add_argument("--verify-images", type=Path, nargs="+", default=VERIFY_IMAGES)
+    parser.add_argument("--skip-verify", action="store_true", help="Do not compare with TFLite (not recommended)")
+    parser.add_argument("--max-fp32-px", type=float, default=0.05, help="Largest allowed FP32 landmark error")
+    parser.add_argument("--max-mean-px", type=float, default=0.5, help="Largest allowed mean FP16 landmark error")
+    parser.add_argument("--max-px", type=float, default=2.0, help="Largest allowed single FP16 landmark error")
     args = parser.parse_args()
 
-    print("Converting to ONNX FP32...")
-    m32 = convert_tflite_to_onnx(args.tflite, fp16_backbone=False)
-    args.out_fp32.parent.mkdir(parents=True, exist_ok=True)
-    onnx.save(m32, str(args.out_fp32))
-    print(f"Saved {args.out_fp32} ({args.out_fp32.stat().st_size / 1e6:.2f} MB, {len(m32.graph.node)} nodes)")
+    # The outputs only replace the existing files once they have passed the check.
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for label, out, fp16 in (("FP32", args.out_fp32, False), ("mixed-precision FP16", args.out_fp16, True)):
+            print(f"Converting to ONNX {label}...")
+            model = convert_tflite_to_onnx(args.tflite, fp16_backbone=fp16)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_name(out.name + ".unverified")
+            staged.append((tmp, out))
+            onnx.save(model, str(tmp))
+            print(f"  {tmp.stat().st_size / 1e6:.2f} MB, {len(model.graph.node)} nodes")
 
-    print("Converting to ONNX mixed-precision FP16 (FP32 decode head)...")
-    m16 = convert_tflite_to_onnx(args.tflite, fp16_backbone=True)
-    args.out_fp16.parent.mkdir(parents=True, exist_ok=True)
-    onnx.save(m16, str(args.out_fp16))
-    print(f"Saved {args.out_fp16} ({args.out_fp16.stat().st_size / 1e6:.2f} MB, {len(m16.graph.node)} nodes)")
-
-    if args.verify_images:
-        verify_models(args.tflite, args.out_fp32, args.out_fp16, args.verify_images)
+        if args.skip_verify:
+            print("NOT VERIFIED against TFLite (--skip-verify).")
+        else:
+            limits = {"FP32": (args.max_fp32_px, args.max_fp32_px), "FP16": (args.max_mean_px, args.max_px)}
+            failures = verify_models(args.tflite, staged[0][0], staged[1][0], args.verify_images, limits)
+            if failures:
+                raise SystemExit("Accuracy check failed, no file was replaced:\n  " + "\n  ".join(failures))
+        for tmp, out in staged:
+            tmp.replace(out)
+            print(f"Saved {out}")
+    finally:
+        for tmp, _ in staged:
+            tmp.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from .math3d import quat_identity, quat_slerp, quat_to_mat3, quat_to_rotvec, rotvec_to_quat
-from .trt_runtime import default_cache_root
+from .paths import default_cache_root
 
 
 def default_gnm_head_npz_path() -> Path:
@@ -77,7 +77,7 @@ class GnmHeadMeshModel:
         if not self.path.exists():
             raise FileNotFoundError(f"GNM Head model not found: {self.path}")
 
-        with np.load(self.path, allow_pickle=True) as d:
+        with np.load(self.path, allow_pickle=False) as d:
             self.name = "GNM Head (383-PCA)"
             self.template_verts = np.ascontiguousarray(d["template_vertex_positions"], dtype=np.float32)  # (V, 3)
             group_names = [str(x) for x in d["vertex_group_names"].tolist()]

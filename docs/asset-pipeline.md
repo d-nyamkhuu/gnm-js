@@ -28,17 +28,42 @@ npm run test:avatars
 
 ## 2. Regenerate Browser Model Weights (`glr_head_small`)
 
-### Export Pure WGSL FP16 Graph & Weights (`public/models/glr_wgsl_*`)
+Run these in order: the WGSL export in step 2 needs both ONNX files from step 1.
+
+You need these source files, all Apache 2.0:
+
+| File | Where to get it |
+| --- | --- |
+| `glr_head_small/model.tflite` and `metadata.json` | [`google/glr-v4`](https://huggingface.co/google/glr-v4), folder `v4_0/tflite/glr_head_small/`. The current weights came from a `model.tflite` of 33,359,088 bytes, SHA-256 `3bc19356b095dd4973e9781c771eb0838787f7dc5c3e1544b56c7670d01cb174`. |
+| `gnm_head.npz` | `native/scripts/download_assets.py --gnm-head` |
+| `gnm_head_pca_to_openxr/metadata.json` | [`google/gnm-expression-mapper-v4`](https://huggingface.co/google/gnm-expression-mapper-v4) |
+
+### Step 1: Convert `glr_head_small/model.tflite` → FP32 and FP16 ONNX
+
+The FP16 file is the browser's ONNX Runtime fallback. The FP32 file is only needed for step 2.
 
 ```bash
-uv run scripts/export_wgsl_model.py \
+uv run --extra verify scripts/convert_glr_to_onnx.py \
+  --tflite /path/to/glr_head_small/model.tflite \
+  --out-fp32 /tmp/glr_head_small_fp32.onnx \
+  --out-fp16 public/models/glr_head_small_fp16.onnx
+```
+
+### Step 2: Export Pure WGSL FP16 Graph & Weights (`public/models/glr_wgsl_*`)
+
+```bash
+uv run --extra verify scripts/export_wgsl_model.py \
   --onnx-fp32 /tmp/glr_head_small_fp32.onnx \
   --onnx-fp16 public/models/glr_head_small_fp16.onnx \
   --tflite /path/to/glr_head_small/model.tflite \
   --out-dir public/models
 ```
 
-### Slice `gnm_head.npz` (54 MB) → 876 KB GNM-729 Basis (`public/data/gnm_v4_landmarks.bin`)
+Both scripts compare their result with the TFLite model on the two sample photos. If the landmark error is above the limits (`--max-mean-px`, `--max-px`), they exit with an error and leave your existing files unchanged.
+
+### Step 3: Slice `gnm_head.npz` (54 MB) → 876 KB GNM-729 Basis (`public/data/gnm_v4_landmarks.bin`)
+
+This does not depend on steps 1 and 2.
 
 ```bash
 uv run scripts/extract_gnm_729.py \
@@ -48,28 +73,23 @@ uv run scripts/extract_gnm_729.py \
   --out-dir public/data
 ```
 
-### Convert `glr_head_small/model.tflite` → FP16 ONNX Fallback
-
-```bash
-# Add `--extra verify` when passing `--verify-images` to compare against LiteRT/TFLite
-uv run --extra verify scripts/convert_glr_to_onnx.py \
-  --tflite /path/to/glr_head_small/model.tflite \
-  --out-fp32 /tmp/glr_head_small_fp32.onnx \
-  --out-fp16 public/models/glr_head_small_fp16.onnx \
-  --verify-images public/samples/image_01.jpg public/samples/image_03.jpg
-```
-
 ---
 
 ## 3. Build & Publish `gnm-js` to npm
 
-Verify types and build `dist-lib/` locally:
+Check types, run the tests and preview the package locally:
 
 ```bash
 npm run typecheck
-npm run build:lib
+npm test
 npm pack --dry-run
 ```
+
+`npm test` runs three suites, which you can also run one at a time:
+
+- `npm run test:sdk`: regressions in the tracker, fitter and avatar driver. Needs no GPU or camera.
+- `npm run test:avatars`: the four `.glb` avatars, as in section 1.
+- `npm run test:types`: builds `dist-lib/` and typechecks a small consumer project against the packed package.
 
 Pushing any `v*` git tag triggers [`.github/workflows/publish-npm.yml`](../.github/workflows/publish-npm.yml), which typechecks, builds `dist-lib/`, verifies `gnm-js/core` has zero `three` imports, syncs `package.json` to the tag version, and publishes with provenance (`--provenance --access public`; prerelease tags like `v0.3.0-beta.1` publish under `next`):
 

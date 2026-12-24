@@ -2,7 +2,8 @@
 """
 Convert Google's `gmr_head/model.tflite` (v4.0, Subgraph 0 'inference') to clean
 FP32 ONNX with external data, fuse LayerNormalization blocks & opset-20 Gelu,
-validate with onnx.checker, and verify outputs against ai_edge_litert.
+validate with onnx.checker, and verify outputs against ai_edge_litert. Exits with
+status 1 if any output differs from the TFLite model by more than --max-err.
 """
 
 from __future__ import annotations
@@ -10,7 +11,6 @@ from __future__ import annotations
 import argparse
 import math
 import mmap
-import os
 import struct
 import time
 from pathlib import Path
@@ -18,6 +18,8 @@ from pathlib import Path
 import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
+
+from _common import VERIFY_IMAGES, default_cache_root, invalidate, mark_fresh, save_onnx_external
 
 # TFLite TensorType enum
 TFL_FLOAT32 = 0
@@ -162,13 +164,6 @@ def calc_same_pads(in_h: int, in_w: int, kh: int, kw: int, sh: int, sw: int) -> 
     pad_left = pad_w // 2
     pad_right = pad_w - pad_left
     return [pad_top, pad_left, pad_bottom, pad_right]
-
-
-def default_cache_dir() -> Path:
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        return Path(local_app_data) / "gnm-native-cache" / "gmr_head"
-    return Path.home() / ".cache" / "gnm-native-cache" / "gmr_head"
 
 
 def convert_gmr_to_onnx(tflite_path: Path) -> tuple[onnx.ModelProto, dict[str, int]]:
@@ -751,7 +746,9 @@ def load_crop_252(image_path: Path) -> np.ndarray:
     return np.asarray(crop, dtype=np.uint8)[None, ...]
 
 
-def verify_against_litert(tflite_path: Path, onnx_path: Path, image_paths: list[Path], ref_out_path: Path) -> None:
+def verify_against_litert(
+    tflite_path: Path, onnx_path: Path, image_paths: list[Path], ref_out_path: Path, max_err: float
+) -> None:
     import onnxruntime as ort
     from ai_edge_litert.interpreter import Interpreter
 
@@ -794,69 +791,57 @@ def verify_against_litert(tflite_path: Path, onnx_path: Path, image_paths: list[
             max_e = float(np.max(diff))
             mean_e = float(np.mean(diff))
             rel_l2 = float(np.linalg.norm(got - ref) / (np.linalg.norm(ref) + 1e-12))
-            worst_err = max(worst_err, max_e)
+            worst_err = float(np.maximum(worst_err, max_e))  # np.maximum keeps NaN
             print(f"  {k:<24s} shape={str(list(ref.shape)):<14s} max_err={max_e:.3e}  mean_err={mean_e:.3e}  rel_l2={rel_l2:.3e}")
 
     np.savez(ref_out_path, **ref_dump)
     print(f"\nSaved TFLite reference outputs to {ref_out_path}")
     print(f"Overall worst max_abs_err across all outputs: {worst_err:.3e}")
-    if worst_err > 1e-3:
-        print("WARNING: max_abs_err > 1e-3! Inspect converter accuracy.")
+    if not worst_err <= max_err:  # also catches NaN
+        raise SystemExit(f"Accuracy check failed: max_abs_err {worst_err:.3e} is above {max_err:g}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Convert gmr_head TFLite to FP32 ONNX (external data)")
-    parser.add_argument("--cache-dir", type=Path, default=default_cache_dir())
-    parser.add_argument(
-        "--verify-images",
-        type=Path,
-        nargs="*",
-        default=[Path("public/samples/image_01.jpg"), Path("public/samples/image_03.jpg")],
-    )
-    parser.add_argument("--skip-verify", action="store_true")
+    parser.add_argument("--cache-dir", type=Path, default=default_cache_root() / "gmr_head")
+    parser.add_argument("--verify-images", type=Path, nargs="+", default=list(VERIFY_IMAGES))
+    parser.add_argument("--max-err", type=float, default=1e-3, help="Largest allowed absolute output difference")
+    parser.add_argument("--skip-verify", action="store_true", help="Do not compare with TFLite (not recommended)")
     args = parser.parse_args()
+
+    missing = [str(p) for p in args.verify_images if not p.exists()]
+    if missing and not args.skip_verify:
+        parser.error(f"verification image not found: {', '.join(missing)}")
 
     tflite_path = args.cache_dir / "model.tflite"
     onnx_path = args.cache_dir / "gmr_head_fp32.onnx"
-    data_name = "gmr_head_fp32.onnx.data"
-    data_path = args.cache_dir / data_name
-    ref_path = args.cache_dir / "tflite_ref.npz"
-
-    if data_path.exists():
-        data_path.unlink()
+    invalidate(onnx_path)
 
     t0 = time.perf_counter()
     print(f"Converting {tflite_path} -> {onnx_path} ...")
     model, stats = convert_gmr_to_onnx(tflite_path)
     print(f"Conversion stats: {stats}")
-
-    print(f"Saving ONNX model with external data ({data_name})...")
-    onnx.save_model(
-        model,
-        str(onnx_path),
-        save_as_external_data=True,
-        all_tensors_to_one_file=True,
-        location=data_name,
-        size_threshold=1024,
-        convert_attribute=False,
-    )
+    save_onnx_external(model, onnx_path)
     del model
-    elapsed = time.perf_counter() - t0
-    print(
-        f"Saved in {elapsed:.1f}s: {onnx_path.name}={onnx_path.stat().st_size / 1e6:.2f} MB, "
-        f"{data_name}={data_path.stat().st_size / 1e6:.2f} MB"
-    )
+    print(f"Converted in {time.perf_counter() - t0:.1f}s")
 
     print("Validating ONNX model with onnx.checker.check_model...")
     onnx.checker.check_model(str(onnx_path))
     print("ONNX checker PASSED!")
 
-    if not args.skip_verify:
-        existing = [p for p in args.verify_images if p.exists()]
-        if existing:
-            verify_against_litert(tflite_path, onnx_path, existing, ref_path)
-        else:
-            print("No verify images found; skipping LiteRT verification.")
+    if args.skip_verify:
+        print("NOT VERIFIED against TFLite (--skip-verify).")
+        return
+    try:
+        verify_against_litert(
+            tflite_path, onnx_path, args.verify_images, args.cache_dir / "tflite_ref.npz", args.max_err
+        )
+    except SystemExit:
+        # The next build step only looks for this file, so a bad one must not stay.
+        onnx_path.unlink()
+        onnx_path.with_name(onnx_path.name + ".data").unlink(missing_ok=True)
+        raise
+    mark_fresh(onnx_path, [tflite_path])
 
 
 if __name__ == "__main__":

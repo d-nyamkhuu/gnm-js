@@ -17,7 +17,7 @@ export interface FrameMetricSample {
 export interface RemoteAppHandle {
   isReady(): boolean;
   getDiagnosticsSnapshot(): Record<string, unknown>;
-  startVideoSource(src: string, revokeOnEnd: boolean): Promise<void>;
+  startVideoSource(src: string): Promise<void>;
   startImageSource(src: string): Promise<void>;
   startCamera(): Promise<void>;
   stopCurrentInput(): void;
@@ -298,7 +298,7 @@ async function runRawGlrBenchmark(args: Record<string, unknown>): Promise<Record
   };
 
   await initOrtRuntime(baseEp.name === 'webgpu');
-  const ort = await loadOrtModule();
+  const ort = await loadOrtModule(baseEp.name === 'webgpu' ? 'webgpu' : 'wasm');
 
   const tFetch0 = performance.now();
   const resp = await fetch(`${modelUrl}${modelUrl.includes('?') ? '&' : '?'}cb=${Date.now()}`, {
@@ -832,7 +832,7 @@ export function attachRemoteDebugAgent(app: RemoteAppHandle | null): void {
         if (!app) throw new Error('App disabled in benchonly mode');
         await waitUntilReady();
         const src = String(args.src ?? './samples/clip_01.mp4');
-        await app.startVideoSource(src, false);
+        await app.startVideoSource(src);
         data = { started: src, ...app.getDiagnosticsSnapshot() };
       } else if (cmd.action === 'start_image') {
         if (!app) throw new Error('App disabled in benchonly mode');
@@ -862,7 +862,7 @@ export function attachRemoteDebugAgent(app: RemoteAppHandle | null): void {
         if (typeof args.showLandmarks === 'boolean') {
           await app.setDebugOptions({ showLandmarks: args.showLandmarks });
         }
-        await app.startVideoSource(src, false);
+        await app.startVideoSource(src);
 
         const samples: FrameMetricSample[] = [];
         let collecting = false;

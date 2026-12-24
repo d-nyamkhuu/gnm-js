@@ -3,7 +3,7 @@
 Fuse JAX->TFLite->ONNX multi-head attention blocks (`Transpose+Reshape+BMM+Softmax+
 Transpose+BMM+Transpose`) into standard ONNX opset-23 `Attention` nodes (`scale=1.0`,
 `is_causal=0`), which TensorRT 11.5 compiles into native FlashAttention (`_gemm_mha_v2`),
-and optionally build the fused TensorRT engine.
+build the fused TensorRT engine and check it against the FP32 TFLite model.
 """
 
 from __future__ import annotations
@@ -14,7 +14,8 @@ from pathlib import Path
 import onnx
 from onnx import helper
 
-from _common import build_trt_engine, save_onnx_external
+from _common import save_onnx_external
+from evaluate_accuracy import SPECS, add_check_args, build_checked_engine
 
 
 def _get_perm(node: onnx.NodeProto) -> list[int] | None:
@@ -26,7 +27,8 @@ def _get_perm(node: onnx.NodeProto) -> list[int] | None:
     return None
 
 
-def fuse_attention_to_opset23(in_onnx: Path, out_onnx: Path) -> int:
+def fuse_attention_to_opset23(in_onnx: Path, out_onnx: Path, min_fused: float) -> str:
+    """Write the fused model and return the name of its input tensor."""
     print(f"Loading {in_onnx.name}...")
     model = onnx.load(str(in_onnx), load_external_data=True)
     nodes = list(model.graph.node)
@@ -127,9 +129,13 @@ def fuse_attention_to_opset23(in_onnx: Path, out_onnx: Path) -> int:
                         fused_count += 1
                         continue
 
-    print(f"Fused {fused_count} attention blocks into ONNX opset-23 FlashAttention (`Attention` scale=1.0)!")
-    if fused_count == 0:
-        raise RuntimeError("No attention blocks matched — inspect permutations!")
+    total = sum(n.op_type == "Softmax" for n in nodes)
+    print(f"Fused {fused_count} of {total} attention blocks into ONNX opset-23 `Attention` (scale=1.0)")
+    if fused_count == 0 or fused_count < min_fused * total:
+        raise SystemExit(
+            f"Only {fused_count} of {total} attention blocks matched (--min-fused {min_fused:g}). "
+            "The attention pattern has probably changed; inspect the permutations."
+        )
 
     new_nodes: list[onnx.NodeProto] = []
     for i, n in enumerate(nodes):
@@ -159,22 +165,27 @@ def fuse_attention_to_opset23(in_onnx: Path, out_onnx: Path) -> int:
     out_model.ir_version = 10
 
     save_onnx_external(out_model, out_onnx)
-    data_path = out_onnx.parent / (out_onnx.name + ".data")
+    input_name = model.graph.input[0].name
     del model, out_model
-    print(f"  Saved {out_onnx.name} ({out_onnx.stat().st_size / 1e6:.2f} MB) + {data_path.name} ({data_path.stat().st_size / 1e6:.2f} MB)")
-    return fused_count
+    return input_name
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Fuse attention blocks and build the FlashAttention engine")
     parser.add_argument("--in-onnx", type=Path, required=True)
     parser.add_argument("--out-onnx", type=Path, required=True)
     parser.add_argument("--out-engine", type=Path, required=True)
     parser.add_argument("--workspace-mb", type=int, default=1536)
+    parser.add_argument("--min-fused", type=float, default=0.9, help="Smallest fraction of blocks that must fuse")
+    add_check_args(parser)
     args = parser.parse_args()
 
-    fuse_attention_to_opset23(args.in_onnx, args.out_onnx)
-    build_trt_engine(args.out_onnx, args.out_engine, workspace_mb=args.workspace_mb)
+    input_name = fuse_attention_to_opset23(args.in_onnx, args.out_onnx, args.min_fused)
+    model = next(m for m, spec in SPECS.items() if spec.input_name == input_name)
+    # model.tflite, the reference, sits next to the ONNX files
+    build_checked_engine(
+        args.out_onnx, args.out_engine, model, "fp16", args.in_onnx.parent, args.workspace_mb, args
+    )
 
 
 if __name__ == "__main__":

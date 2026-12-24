@@ -15,7 +15,7 @@ Real-time facial, gaze, and tongue tracking powered by [Google GNM v4.0](https:/
 | --- | --- | --- | --- |
 | **Try immediately on phone or desktop** | Web Studio (`src/`) | Zero backend · switches live between **GNM HQ** (Pure WGSL, 729 pts + tongue) and **Turbo 60** (50–60 FPS, zero throttling on iPhone 16 Pro) | [Quick Start](#quick-start-web-app) |
 | **Drive your own 3D character in JS/TS** | `gnm-js` & `gnm-js/core` SDK | Works with Three.js (OpenXR 68 + ARKit 52 auto-map) or headless with any engine (`gnm-js/core`, zero Three.js) | [Use as an SDK](#use-as-a-typescript-sdk) |
-| **Run full-size models natively on NVIDIA GPU** | Native Desktop App & Python SDK (`native/`) | PySide6 + ModernGL + **TensorRT 11.5** (`gmr_head` at **60.7 FPS**, `glr_head_large` at **22.0 FPS**) + headless `gnm_native` Python SDK + **383-PCA GNM Head** | [`native/README.md`](native/README.md) |
+| **Run full-size models natively on NVIDIA GPU** | Native Desktop App & Python SDK (`native/`) | PySide6 + ModernGL + **TensorRT 11.5** (`gmr_head` at about **60 FPS**, `glr_head_large` at about **21 FPS**) + headless `gnm_native` Python SDK + **383-PCA GNM Head** | [`native/README.md`](native/README.md) |
 
 ---
 
@@ -37,7 +37,10 @@ Build commands:
 ```bash
 npm run build         # Static web app -> dist/
 npm run build:lib     # Reusable ESM SDK + .d.ts types -> dist-lib/
+npm test              # All tests below
+npm run test:sdk      # Tracker, fitter and avatar-driver regressions (no GPU or camera needed)
 npm run test:avatars  # Verify all 4 .glb avatars across 68 direct + 68 mirrored channels
+npm run test:types    # Build the SDK and typecheck a consumer project against it
 ```
 
 ---
@@ -76,7 +79,14 @@ const stream = tracker.startStream(videoEl, (frame) => driver.applyFrame(frame))
 
 // In your render loop:
 driver.update(dtSec);
+
+// When done:
+stream.stop();
+cam.stop();
+await tracker.dispose();
 ```
+
+Neck, head and eye bones are found by name (Mixamo, Ready Player Me, Character Creator and similar). Check `driver.stats`, and pass `bones: { head: 'MyHeadBone' }` for other rigs.
 
 ### Headless Tracking (`gnm-js/core`)
 
@@ -92,6 +102,13 @@ if (frame.valid) {
   const named = openxrWeightsToRecord(frame.openxrWeights);
 }
 ```
+
+Things to know:
+
+- **Frames are yours to keep.** Each result has its own arrays.
+- **Photos are independent.** With `staticImage: true`, nothing carries over from earlier photos or a stream except Zero Pose (`tracker.calibrateNeutral()`). The next stream frame starts tracking afresh.
+- **New people are recalibrated.** In `'gnm'` mode the face shape is learned from the first 45 frames, and again when a different face appears. Call `tracker.reset()` when you switch sources yourself.
+- **GPU failures recover.** Tracking restarts on a new WebGPU device, then on CPU WASM. `onBackendChange` tells you when that happens.
 
 See runnable examples in [`examples/custom-threejs-avatar.ts`](examples/custom-threejs-avatar.ts) and [`examples/headless-custom-input.ts`](examples/headless-custom-input.ts). To self-host model assets, copy `public/models/`, `public/data/`, `public/mediapipe/`, and `public/wasm/ort/` to your static server and pass its URL as `assetsBaseUrl`.
 
@@ -143,8 +160,8 @@ The native desktop app additionally supports Google's official **GNM Head (383-P
 | --- | --- | ---: | ---: | --- |
 | **iPhone 16 Pro (Safari)** | `glr_head_small` (GNM HQ) | 15.5 ms | ~15 FPS *(20s clamp)* | Pure WGSL v5 fused compute pass, zero WASM |
 | **iPhone 16 Pro (Safari)** | MediaPipe Turbo 60 | 8.1 ms | **50–60 FPS** *(0% drop)* | 0.15 GFLOPs WASM SIMD + 60 Hz WebGPU 3D |
-| **RTX 3050 Laptop 4 GB (Native)** | `gmr_head` (Direct 3D) | 16.5 ms | **60.7 FPS** *(1.59 GB VRAM)* | TensorRT 11.5 FlashAttention + SmoothQuant INT8 |
-| **RTX 3050 Laptop 4 GB (Native)** | `glr_head_large` (729 pts) | 45.5 ms | **22.0 FPS** *(1.55 GB VRAM)* | TensorRT 11.5 FlashAttention + SmoothQuant INT8 |
+| **RTX 3050 Laptop 4 GB (Native)** | `gmr_head` (Direct 3D) | 16.5 ms | **~60 FPS** *(engine adds ~650 MB VRAM)* | TensorRT 11.5 FlashAttention + SmoothQuant INT8 |
+| **RTX 3050 Laptop 4 GB (Native)** | `glr_head_large` (729 pts) | 45.5 ms | **~21 FPS** *(engine adds ~610 MB VRAM)* | TensorRT 11.5 FlashAttention + SmoothQuant INT8 |
 
 ---
 

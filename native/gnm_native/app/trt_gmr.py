@@ -13,7 +13,8 @@ from pathlib import Path
 import numpy as np
 
 from .math3d import OneEuroVec3, mat3_to_rotvec, orthonormalize_mat3
-from .trt_runtime import TrtBaseRunner, default_cache_root
+from .paths import default_cache_root
+from .trt_runtime import TrtBaseRunner
 
 # OpenCV camera coords (X right, Y down, Z forward) -> GNM Y-up (X right, Y up, Z backward/camera)
 _R_CAM_TO_GNM = np.diag([1.0, -1.0, -1.0]).astype(np.float32)
@@ -82,13 +83,28 @@ class GmrTrtEngine(TrtBaseRunner):
         self._last_raw_right_eye = np.zeros(3, dtype=np.float32)
         self._head_filter = OneEuroVec3(min_cutoff=1.4, beta=3.2, deadband=0.0025)
         self._last_ts: float | None = None
+        self._has_pose = False
 
-    def calibrate_neutral(self) -> None:
+    def calibrate_neutral(self) -> bool:
+        """Use the last inferred pose as neutral. Returns False when there is none yet."""
+        if not self._has_pose:
+            return False
         self._neutral_head_inv = self._last_world_head.T.copy()
         self._neutral_left_eye = self._last_raw_left_eye.copy()
         self._neutral_right_eye = self._last_raw_right_eye.copy()
         self._eye_baseline_frames = 6
         self._head_filter.reset()
+        return True
+
+    def export_neutral(self) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+        """The deliberately calibrated neutral pose, or None if there is none."""
+        if self._neutral_head_inv is None:
+            return None
+        return self._neutral_head_inv.copy(), self._neutral_left_eye.copy(), self._neutral_right_eye.copy()
+
+    def import_neutral(self, neutral: tuple[np.ndarray, np.ndarray, np.ndarray]) -> None:
+        self._neutral_head_inv, self._neutral_left_eye, self._neutral_right_eye = (a.copy() for a in neutral)
+        self._eye_baseline_frames = 6
 
     def clear_neutral(self) -> None:
         self._neutral_head_inv = None
@@ -99,10 +115,25 @@ class GmrTrtEngine(TrtBaseRunner):
         self._eye_baseline_accum_r.fill(0.0)
         self._head_filter.reset()
 
-    def reset_tracker(self) -> None:
-        self.clear_neutral()
+    def notify_tracking_lost(self) -> None:
+        """Restart the filters when the face left the view. Neutral pose and gaze baseline stay."""
+        self._head_filter.reset()
+        self._last_ts = None
+        self._has_pose = False
 
-    def infer(self, color_image_u8: np.ndarray, static_image: bool = False) -> GmrPrediction:
+    def reset_tracker(self, keep_neutral: bool = False) -> None:
+        self.notify_tracking_lost()
+        if not keep_neutral or self._neutral_head_inv is None:
+            self.clear_neutral()
+
+    def infer(
+        self,
+        color_image_u8: np.ndarray,
+        static_image: bool = False,
+        crop_rect: tuple[int, int, int, int] | None = None,
+        image_size: tuple[int, int] | None = None,
+    ) -> GmrPrediction:
+        """`crop_rect` / `image_size` are accepted for parity with `GlrTrtEngine`; GMR predicts from the crop alone."""
         infer_ms = self.execute("color_image", color_image_u8)
 
         expr = self._outputs["expression.coefficients"][1][0].astype(np.float32, copy=True)
@@ -127,7 +158,8 @@ class GmrTrtEngine(TrtBaseRunner):
             self._head_filter.reset()
         else:
             head_rv = self._head_filter.filter(raw_head_rv, now - self._last_ts)
-        self._last_ts = now
+        # A still neither uses nor seeds the live head filter.
+        self._last_ts = None if static_image else now
 
         # Local left/right eye rotations + 80/20 binocular coupling
         l_raw = mat3_to_rotvec(orthonormalize_mat3(rots[2]))
@@ -142,6 +174,7 @@ class GmrTrtEngine(TrtBaseRunner):
         )
         self._last_raw_left_eye = l_coupled
         self._last_raw_right_eye = r_coupled
+        self._has_pose = True
 
         # Automatic 6-frame neutral eye gaze baseline calibration for live streams
         # (mirrors `stabilization_frames=6` in `src/gnm/gnmFitter.ts`)
@@ -153,8 +186,14 @@ class GmrTrtEngine(TrtBaseRunner):
             self._neutral_left_eye[:2] = self._eye_baseline_accum_l * inv
             self._neutral_right_eye[:2] = self._eye_baseline_accum_r * inv
 
-        l_eye = l_coupled - self._neutral_left_eye
-        r_eye = r_coupled - self._neutral_right_eye
+        # Stills apply a deliberate neutral pose but never the automatic live-stream baseline
+        # (same rule as `GnmLandmarkFitter.fit`).
+        if self._neutral_head_inv is not None or not static_image:
+            l_eye = l_coupled - self._neutral_left_eye
+            r_eye = r_coupled - self._neutral_right_eye
+        else:
+            l_eye = l_coupled.copy()
+            r_eye = r_coupled.copy()
 
         vram_used_mb, vram_total_mb = self.vram_mb()
 

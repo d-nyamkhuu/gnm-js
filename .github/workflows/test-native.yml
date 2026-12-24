@@ -1,0 +1,29 @@
+name: Test native Python SDK
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # TensorRT is replaced by a stand-in, and the desktop app tests are skipped without PySide6.
+      - name: Install dependencies
+        run: pip install "numpy>=1.26" "pillow>=10.4" "opencv-python-headless>=4.10,<6"
+
+      - name: Run tests
+        run: python -m unittest discover -s native/tests

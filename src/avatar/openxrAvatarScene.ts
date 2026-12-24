@@ -45,6 +45,8 @@ export class OpenXRAvatarScene {
 
   private avatarRoot: THREE.Object3D | null = null;
   private driver: OpenXRAvatarDriver | null = null;
+  private loadRequest = 0;
+  private disposed = false;
   private smoothing = 0.35;
   // Tracking buffers are reused. Keep a snapshot for switches while paused.
   private readonly pose = {
@@ -214,9 +216,20 @@ export class OpenXRAvatarScene {
     this.renderer?.setSize(w, h, false);
   };
 
-  /** Loads an official or custom OpenXR `.glb`/`.gltf` avatar URL (or blob URL). */
-  async loadAvatar(url: string): Promise<{ matchedMorphs: number; matchedBones: number }> {
+  /**
+   * Loads an official or custom OpenXR `.glb`/`.gltf` avatar URL (or blob URL).
+   * The latest call wins: an earlier one that finishes later is discarded and resolves with
+   * `superseded: true`.
+   */
+  async loadAvatar(
+    url: string
+  ): Promise<{ matchedMorphs: number; matchedBones: number; superseded?: boolean }> {
+    const request = ++this.loadRequest;
     const gltf = await this.loader.loadAsync(url);
+    if (request !== this.loadRequest || this.disposed) {
+      this.disposeObject(gltf.scene);
+      return { matchedMorphs: 0, matchedBones: 0, superseded: true };
+    }
 
     if (this.avatarRoot) {
       this.scene.remove(this.avatarRoot);
@@ -306,17 +319,32 @@ export class OpenXRAvatarScene {
 
   private disposeObject(obj: THREE.Object3D): void {
     obj.traverse((child) => {
-      const mesh = child as THREE.Mesh;
-      if (mesh.isMesh) {
-        mesh.geometry?.dispose();
-        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        for (const m of mats) m?.dispose();
+      const mesh = child as THREE.SkinnedMesh;
+      if (!mesh.isMesh) return;
+      mesh.geometry?.dispose();
+      mesh.skeleton?.dispose();
+      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        if (!material) continue;
+        // Disposing a material leaves its textures and their decoded images alive.
+        for (const value of Object.values(material)) {
+          const texture = value as THREE.Texture | null;
+          if (!texture?.isTexture) continue;
+          texture.dispose();
+          if (typeof ImageBitmap !== 'undefined' && texture.image instanceof ImageBitmap) {
+            texture.image.close();
+          }
+        }
+        material.dispose();
       }
     });
   }
 
   dispose(): void {
+    this.disposed = true;
     cancelAnimationFrame(this.rafId);
+    if (this.avatarRoot) this.disposeObject(this.avatarRoot);
+    this.avatarRoot = null;
+    this.driver = null;
     window.removeEventListener('resize', this.resize);
     this.controls.dispose();
     this.renderer?.dispose();

@@ -3,10 +3,11 @@
 Exports Google's `glr_head_small_fp16.onnx` (209-node fused graph) into a
 zero-dependency static-graph WebGPU bundle:
   - `public/models/glr_wgsl_fp16.bin`  (256-byte aligned FP16/FP32 weight blob, ~16.6 MB)
-  - `public/models/glr_wgsl_plan.json` (123 static fused ops + graph-colored buffer slots)
+  - `public/models/glr_wgsl_plan.json` (131 static fused ops + graph-colored buffer slots)
 
 Also executes the exported static plan in NumPy (emulating exact GPU FP16 storage +
-FP32 accumulation) and verifies < 0.5 px max landmark error against `ai-edge-litert`.
+FP32 accumulation) and compares its landmarks with `ai-edge-litert`. If the error is above
+--max-mean-px or --max-px, nothing is written and the exit status is 1.
 """
 
 from __future__ import annotations
@@ -749,9 +750,14 @@ def build_plan(onnx_fp32_path: Path, onnx_fp16_path: Path) -> tuple[dict[str, An
     return plan, weights_bytes
 
 
+SAMPLES = Path(__file__).resolve().parent.parent / "public" / "samples"
+VERIFY_IMAGES = [SAMPLES / "image_01.jpg", SAMPLES / "image_03.jpg"]
+
+
 def verify_plan_numpy(
     plan: dict[str, Any], weights_bytes: bytes, tflite_path: Path, image_paths: list[Path]
-) -> None:
+) -> tuple[float, float]:
+    """Returns the worst (mean, max) Euclidean landmark error in 448x448 pixels over the images."""
     from ai_edge_litert.interpreter import Interpreter
     from PIL import Image
 
@@ -901,6 +907,7 @@ def verify_plan_numpy(
     c_idx = next(d["index"] for d in out_dets if d["shape"][-1] == 2)
     v_idx = next(d["index"] for d in out_dets if d["shape"][-1] == 1)
 
+    worst_mean = worst_max = 0.0
     for img_path in image_paths:
         img = Image.open(img_path).convert("RGB")
         w, h = img.size
@@ -923,33 +930,47 @@ def verify_plan_numpy(
 
         ref_sig = float(np.median(np.sqrt(np.maximum(ref_v, 0.0)) / 448.0))
         sig = float(np.median(np.sqrt(np.maximum(variances, 0.0)) / 448.0))
+        err = np.linalg.norm(coords - ref_c, axis=-1)
+        # np.maximum keeps NaN, which then fails the limit check
+        worst_mean = float(np.maximum(worst_mean, err.mean()))
+        worst_max = float(np.maximum(worst_max, err.max()))
         print(
             f"  [{img_path.name}] WGSL-Plan NumPy ref vs TFLite: "
             f"sigma={sig:.5f} (ref={ref_sig:.5f}) | "
-            f"max_err={np.max(np.abs(coords - ref_c)):.4f} px, "
-            f"mean_err={np.mean(np.abs(coords - ref_c)):.5f} px"
+            f"landmark error max={err.max():.4f} px, mean={err.mean():.5f} px"
         )
+    return worst_mean, worst_max
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Export the static WGSL plan and weights of glr_head_small")
     parser.add_argument("--onnx-fp32", type=Path, required=True)
     parser.add_argument("--onnx-fp16", type=Path, required=True)
     parser.add_argument("--tflite", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, default=Path("public/models"))
-    parser.add_argument("--verify-images", type=Path, nargs="*", default=[])
+    parser.add_argument("--verify-images", type=Path, nargs="+", default=VERIFY_IMAGES)
+    parser.add_argument("--skip-verify", action="store_true", help="Do not compare with TFLite (not recommended)")
+    parser.add_argument("--max-mean-px", type=float, default=0.5, help="Largest allowed mean landmark error")
+    parser.add_argument("--max-px", type=float, default=2.0, help="Largest allowed single landmark error")
     args = parser.parse_args()
 
     plan, weights_bytes = build_plan(args.onnx_fp32, args.onnx_fp16)
+    if args.skip_verify:
+        print("NOT VERIFIED against TFLite (--skip-verify).")
+    else:
+        mean_px, max_px = verify_plan_numpy(plan, weights_bytes, args.tflite, args.verify_images)
+        if not (mean_px <= args.max_mean_px and max_px <= args.max_px):
+            raise SystemExit(
+                f"Accuracy check failed, nothing written: mean {mean_px:.4f} px (limit {args.max_mean_px:g}), "
+                f"max {max_px:.4f} px (limit {args.max_px:g})"
+            )
+
     args.out_dir.mkdir(parents=True, exist_ok=True)
     bin_path = args.out_dir / "glr_wgsl_fp16.bin"
     plan_path = args.out_dir / "glr_wgsl_plan.json"
     bin_path.write_bytes(weights_bytes)
     plan_path.write_text(json.dumps(plan, separators=(",", ":")))
     print(f"Wrote {bin_path} ({bin_path.stat().st_size/1e6:.2f} MB) and {plan_path} ({plan_path.stat().st_size/1e3:.1f} KB)")
-
-    if args.verify_images:
-        verify_plan_numpy(plan, weights_bytes, args.tflite, args.verify_images)
 
 
 if __name__ == "__main__":

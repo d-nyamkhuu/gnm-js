@@ -1,5 +1,5 @@
 import { GnmLandmarkModel } from '../gnm/gnmLandmarkModel';
-import { GlrPrediction } from '../inference/glrPredictor';
+import type { GlrPrediction } from '../inference/glrPredictor';
 
 const MEDIAPIPE_CONTOUR_POLYLINES: readonly (readonly number[])[] = [
   [
@@ -56,7 +56,11 @@ export class LandmarkOverlayRenderer {
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
   }
 
-  draw(pred: GlrPrediction, srcWidth: number, srcHeight: number): void {
+  draw(
+    pred: Pick<GlrPrediction, 'valid' | 'imageCoords' | 'normalizedSigmas'>,
+    srcWidth: number,
+    srcHeight: number
+  ): void {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const dispW = Math.max(1, Math.round(this.canvas.clientWidth * dpr));
     const dispH = Math.max(1, Math.round(this.canvas.clientHeight * dpr));

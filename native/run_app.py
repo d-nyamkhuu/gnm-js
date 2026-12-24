@@ -22,9 +22,10 @@ if str(NATIVE_DIR) not in sys.path:
 from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtWidgets import QApplication
 
-from app.gnm_head_mesh import default_gnm_head_npz_path
-from app.main_window import MainWindow
-from app.trt_gmr import discover_engines
+from gnm_native.app.gnm_head_mesh import default_gnm_head_npz_path
+from gnm_native.app.main_window import MainWindow
+from gnm_native.app.paths import default_cache_root
+from gnm_native.app.trt_gmr import discover_engines
 
 
 def resolve_source(raw: str) -> str | int:
@@ -74,10 +75,12 @@ def main() -> int:
     elif engines:
         engine_path = engines[0]
     else:
-        raise FileNotFoundError(
-            "No TensorRT .engine found under %LOCALAPPDATA%\\gnm-native-cache\\gmr_head. "
-            "Run native/scripts/build_trt_gmr.py first."
+        print(
+            f"No TensorRT .engine found under {default_cache_root()}. "
+            "Build one first, see native/README.md.",
+            file=sys.stderr,
         )
+        return 2
 
     source = resolve_source(args.source)
     avatar_path = resolve_avatar(args.avatar)
@@ -91,7 +94,11 @@ def main() -> int:
         smoke_test_sec=args.smoke_test_sec,
     )
     win.show()
-    return app.exec()
+    code = app.exec()
+    # Never tear down Python while the CUDA thread is still running.
+    win.worker.request_stop()
+    win.worker.wait()
+    return code
 
 
 if __name__ == "__main__":

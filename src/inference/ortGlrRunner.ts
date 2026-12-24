@@ -18,7 +18,7 @@ const GLR_LANDMARKS = 729;
 const COORDS_BYTES = GLR_LANDMARKS * 2 * 4; // 5,832 bytes
 const VARS_BYTES = GLR_LANDMARKS * 1 * 4; // 2,916 bytes
 
-let ortBaseConfigured = false;
+const configuredModules = new WeakSet<OrtModule>();
 let cachedProbe: { webgpu: boolean; shaderF16: boolean; isMobile: boolean; isIos: boolean } | null = null;
 
 function detectPlatform(): { isMobile: boolean; isIos: boolean } {
@@ -61,19 +61,20 @@ async function probeDevice(): Promise<{
  * Configures ONNX Runtime Web (`./wasm/ort/`) fairly for every platform:
  * - Prefers `onnxruntime-web/jspi` on browsers with WebAssembly JSPI (Chrome 137+,
  *   Safari 27+, Firefox 153+) and falls back cleanly to Asyncify elsewhere.
- * - Uses 1 WASM thread only while running WebGPU (avoids idle worker overhead), and
- *   always restores full multi-threaded SIMD WASM when falling back to CPU:
- *   up to 8 threads on Windows/macOS/Linux desktop, 4 on Android, 2 on iOS.
+ * - Uses 1 WASM thread while running WebGPU (avoids idle worker overhead). CPU inference
+ *   uses the separate multi-threaded SIMD build, with up to 8 threads on
+ *   Windows/macOS/Linux desktop, 4 on Android and 2 on iOS.
  */
 export async function initOrtRuntime(
   preferWebGpu = true,
   wasmBaseUrl?: string
 ): Promise<OrtGlrCapabilities> {
-  const [ort, probe] = await Promise.all([loadOrtModule(), probeDevice()]);
+  const probe = await probeDevice();
+  const willUseWebGpu = preferWebGpu && probe.webgpu;
+  const ort = await loadOrtModule(willUseWebGpu ? 'webgpu' : 'wasm');
   const coi = Boolean(globalThis.crossOriginIsolated);
   const hw = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 1;
 
-  const willUseWebGpu = preferWebGpu && probe.webgpu;
   const maxThreads = probe.isIos ? 2 : probe.isMobile ? 4 : 8;
   const targetThreads = willUseWebGpu
     ? 1
@@ -81,7 +82,7 @@ export async function initOrtRuntime(
       ? Math.min(maxThreads, Math.max(2, hw))
       : 1;
 
-  if (!ortBaseConfigured) {
+  if (!configuredModules.has(ort)) {
     ort.env.wasm.wasmPaths = wasmBaseUrl
       ? wasmBaseUrl.endsWith('/')
         ? wasmBaseUrl
@@ -90,16 +91,15 @@ export async function initOrtRuntime(
     ort.env.wasm.simd = true;
     ort.env.wasm.proxy = false;
     ort.env.logLevel = 'error';
-    ortBaseConfigured = true;
+    configuredModules.add(ort);
   } else if (wasmBaseUrl) {
     ort.env.wasm.wasmPaths = wasmBaseUrl.endsWith('/') ? wasmBaseUrl : `${wasmBaseUrl}/`;
   }
-  // Always update numThreads so falling back from WebGPU -> WASM never gets stuck at 1 thread!
   ort.env.wasm.numThreads = targetThreads;
 
   return {
     crossOriginIsolated: coi,
-    jspi: getLoadedOrtVariant() === 'jspi',
+    jspi: willUseWebGpu && getLoadedOrtVariant() === 'jspi',
     threadCount: ort.env.wasm.numThreads ?? targetThreads,
     webgpu: probe.webgpu,
     shaderF16: probe.shaderF16,
@@ -251,7 +251,7 @@ export class OrtGlrSession {
     wasmBaseUrl?: string
   ): Promise<OrtGlrSession> {
     await initOrtRuntime(provider === 'webgpu', wasmBaseUrl);
-    const ort = await loadOrtModule();
+    const ort = await loadOrtModule(provider);
 
     const probe = await probeDevice();
     // `preferredLayout: 'NHWC'` unlocks ORT WebGPU's `NhwcFusedConv` + `conv2d_mm`

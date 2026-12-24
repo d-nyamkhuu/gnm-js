@@ -179,6 +179,7 @@ class _GpuPrim:
     ibo: moderngl.Buffer
     vao: moderngl.VertexArray
     material: GltfMaterial
+    skinned: bool
 
 
 class ModernGLAvatarRenderer:
@@ -246,10 +247,11 @@ class ModernGLAvatarRenderer:
                 mat = avatar.materials[prim.material_index] if prim.material_index < len(avatar.materials) else GltfMaterial("default")
                 pos_src = prim.cur_positions if prim.cur_positions is not None else prim.positions
                 nrm_src = prim.cur_normals if prim.cur_normals is not None else prim.normals
-                is_dyn = prim.cur_positions is not None
+                skinned = avatar.is_skinned(node, prim)
+                is_dyn = prim.cur_positions is not None or skinned
 
                 vbo_pos = self.ctx.buffer(np.ascontiguousarray(pos_src, dtype=np.float32).tobytes(), dynamic=is_dyn)
-                vbo_nrm = self.ctx.buffer(np.ascontiguousarray(nrm_src, dtype=np.float32).tobytes(), dynamic=prim.cur_normals is not None)
+                vbo_nrm = self.ctx.buffer(np.ascontiguousarray(nrm_src, dtype=np.float32).tobytes(), dynamic=prim.cur_normals is not None or skinned)
                 vbo_col = self.ctx.buffer(np.ascontiguousarray(prim.colors, dtype=np.float32).tobytes())
                 vbo_uv = self.ctx.buffer(np.ascontiguousarray(prim.uvs, dtype=np.float32).tobytes())
                 ibo = self.ctx.buffer(np.ascontiguousarray(prim.indices, dtype=np.uint32).tobytes())
@@ -275,6 +277,7 @@ class ModernGLAvatarRenderer:
                         ibo=ibo,
                         vao=vao,
                         material=mat,
+                        skinned=skinned,
                     )
                 )
 
@@ -404,6 +407,11 @@ class ModernGLAvatarRenderer:
         # 2. Upload updated morph vertex buffers if dirty
         if self._driver.morph_dirty:
             for gp in self._gpu_prims:
+                if gp.skinned:
+                    pos, nrm = self._avatar.skin_vertices(self._avatar.nodes[gp.node_index], gp.prim)
+                    gp.vbo_pos.write(np.ascontiguousarray(pos).tobytes())
+                    gp.vbo_nrm.write(np.ascontiguousarray(nrm).tobytes())
+                    continue
                 if gp.prim.cur_positions is not None:
                     gp.vbo_pos.write(np.ascontiguousarray(gp.prim.cur_positions, dtype=np.float32).tobytes())
                 if gp.prim.cur_normals is not None:
@@ -417,7 +425,8 @@ class ModernGLAvatarRenderer:
         self.ctx.front_face = "ccw"
 
         for gp in self._gpu_prims:
-            world_m = self._avatar.nodes[gp.node_index].world_matrix
+            # Skinned vertices are already in world space
+            world_m = np.eye(4, dtype=np.float32) if gp.skinned else self._avatar.nodes[gp.node_index].world_matrix
             m3 = world_m[:3, :3]
             try:
                 nrm_m = np.linalg.inv(m3).T.astype(np.float32)
