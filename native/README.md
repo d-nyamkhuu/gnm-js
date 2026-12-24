@@ -65,13 +65,17 @@ uv run gnm-tracker app
 # Google's 383-PCA GNM Head (needs setup --gnm-head)
 uv run gnm-tracker app --avatar gnm
 
+# Santa: the same head as a realistic old man, or a cartoon version (both need setup --gnm-head)
+uv run gnm-tracker app --avatar santa
+uv run gnm-tracker app --avatar santa-cartoon
+
 # Bundled sample video or photo, without a webcam
 uv run gnm-tracker app --source video --avatar 2
 ```
 
 ![GNM Tracker desktop app running glr_head_large: Ribbit sticks its tongue out with the person in the sample video](https://raw.githubusercontent.com/d-nyamkhuu/gnm-tracker/main/docs/images/native_studio_glr_ribbit.png)
 
-Inside the window you can hot-swap **Input Source**, **Avatar** (`Bloop`, `Ribbit`, `Mochi`, `Zorp`, `GNM Head (383-PCA)`, or any `.glb`), and **TensorRT Engine** live, adjust **Smoothing** and **Expr Gain**, click **Zero Pose** to re-center head/eye neutral, or toggle **Use Tracked Identity** when using `GNM Head` with `gmr_head`.
+Inside the window you can hot-swap **Input Source**, **Avatar** (`Bloop`, `Ribbit`, `Mochi`, `Zorp`, `Santa (GNM Head)`, `Santa (Cartoon)`, `GNM Head (383-PCA)`, or any `.glb`), and **TensorRT Engine** live, adjust **Smoothing** and **Expr Gain**, click **Zero Pose** to re-center head/eye neutral, or toggle **Use Tracked Identity** when using `GNM Head` with `gmr_head`.
 
 The avatar is drawn at your display's refresh rate, up to 120 Hz, however fast the tracker runs. If the webcam drops out, the app tries to reconnect five times over about 15 seconds, then shows a **Retry** button. The button also appears when an engine fails to load.
 
@@ -173,7 +177,7 @@ To calibrate on more faces than the sample clip has, add `--calib-media` with yo
 | --- | --- | --- |
 | **Low `TRT Latency` (~18 ms) but `Tracker FPS` stays ~20 FPS on webcam** | DirectShow auto-exposure slows laptop webcam shutter to ~50 ms in dim lighting (confirmed by high `Cam Wait` in Telemetry). | Add brighter light facing you; check the negotiated format in the status bar (e.g., `Cam: 640x480 MJPG @30`). |
 | **`No TensorRT .engine found` on launch** | Engines have not been built yet or live in a custom cache path. | Run `gnm-tracker setup`, or pass `--engine <path-to-.engine>`. |
-| **`GNM Head (383-PCA)` missing from Avatar dropdown** | `v4_0/gnm_head.npz` is not cached locally. | Run `gnm-tracker setup --gnm-head`. |
+| **`GNM Head (383-PCA)` or `Santa` missing from Avatar dropdown** | `v4_0/gnm_head.npz` is not cached locally. | Run `gnm-tracker setup --gnm-head`. |
 | **Out-of-memory during engine build on 4 GB GPU** | Another GPU app (browser/game) is consuming VRAM during TRT compilation. | Close heavy GPU apps or run `gnm-tracker setup --workspace-mb 768`. |
 | **`accuracy check failed` during a build** | The converted model differs too much from the original. | Run `gnm-tracker setup --force`. Don't rename the `.unverified` file to use it. |
 | **`No face detector available`** | The YuNet model is missing, and OpenCV 5 has no built-in fallback. | Run `gnm-tracker setup`. |
@@ -187,7 +191,7 @@ To calibrate on more faces than the sample clip has, add `--calib-media` with yo
 | Flag | Default | Allowed Values | Description |
 | --- | --- | --- | --- |
 | `--source` | `webcam` | `webcam`, `0`, `1`, `video`, `image1`, `image3`, `<path>` | Live camera index, bundled sample, or local video/image path |
-| `--avatar` | `1` | `1`..`4`, `gnm`, `<path to .glb/.npz>` | Initial 3D avatar (`1`=Bloop, `2`=Ribbit, `3`=Mochi, `4`=Zorp, `gnm`=GNM Head 383-PCA) |
+| `--avatar` | `1` | `1`..`4`, `santa`, `santa-cartoon`, `gnm`, `<path to .glb/.npz>` | Initial 3D avatar (`1`=Bloop, `2`=Ribbit, `3`=Mochi, `4`=Zorp, `santa`=GNM Head dressed as Santa, `santa-cartoon`=cartoon Santa on the GNM Head, `gnm`=GNM Head 383-PCA) |
 | `--engine` | Auto | `<path to .engine>` | Specific TensorRT engine (auto-discovery prioritizes `gmr` → `flash` → `sq_int8`) |
 | `--smoke-test-sec` | `0.0` | `<float>` | Auto-exit after *N* seconds and print TRT FPS, OpenGL FPS, and VRAM summary |
 

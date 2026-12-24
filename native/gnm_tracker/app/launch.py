@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from .gnm_head_mesh import default_gnm_head_npz_path
+from .gnm_head_santa import SANTAS
 from .paths import asset_path, default_cache_root
 from .trt_gmr import discover_engines
 
@@ -27,6 +28,8 @@ def resolve_source(raw: str) -> str | int:
 def resolve_avatar(raw: str) -> Path:
     if raw.lower() in ("gnm", "gnm_head", "head"):
         return default_gnm_head_npz_path()
+    if Path(raw.lower()) in SANTAS:
+        return Path(raw.lower())
     if raw in ("1", "2", "3", "4"):
         return asset_path(f"avatars/avatar{raw}.glb")
     return Path(raw)
@@ -34,7 +37,7 @@ def resolve_avatar(raw: str) -> Path:
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--source", default="webcam", help="webcam | <camera number> | video | image1 | image3 | <path>")
-    parser.add_argument("--avatar", default="1", help="1..4 | gnm | <path to .glb/.npz>")
+    parser.add_argument("--avatar", default="1", help="1..4 | santa | santa-cartoon | gnm | <path to .glb/.npz>")
     parser.add_argument("--engine", type=Path, help="Path to TensorRT .engine (default: auto-discovered best engine)")
     parser.add_argument("--smoke-test-sec", type=float, default=0.0, help="Auto-exit after N seconds printing stats")
 

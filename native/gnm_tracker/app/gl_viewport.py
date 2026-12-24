@@ -7,6 +7,7 @@ high-DPI framebuffer handling, and hot-swappable `.glb` avatars.
 from __future__ import annotations
 
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import moderngl
@@ -17,6 +18,7 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from .gl_renderer import ModernGLAvatarRenderer
 from .glb_avatar import GlbAvatar, OpenXRAvatarDriver
 from .gnm_head_mesh import GnmHeadMeshDriver, GnmHeadMeshModel, default_gnm_head_npz_path
+from .gnm_head_santa import SANTA_CARTOON, SANTAS, SantaHeadModel
 from .tracker_worker import TrackingPacket
 
 
@@ -37,6 +39,7 @@ class AvatarGLWidget(QOpenGLWidget):
         self._gnm_model: GnmHeadMeshModel | None = None
         self._gnm_driver: GnmHeadMeshDriver | None = None
         self._pending_avatar: Path | str | None = None
+        self._santas: dict[Path, Future[SantaHeadModel]] = {}
 
         self._mirror = True
         self._smoothing = 0.25
@@ -75,7 +78,7 @@ class AvatarGLWidget(QOpenGLWidget):
     @property
     def avatar_stats_text(self) -> str:
         if self._gnm_driver is not None:
-            return f"GNM Head (383-PCA) · {self._gnm_driver.model.num_verts} verts"
+            return f"{self._gnm_driver.model.name} · {self._gnm_driver.model.num_verts} verts"
         if self._avatar is None or self._driver is None:
             return "No avatar loaded"
         return f"{self._avatar.name} · {self._driver.matched_morphs} morphs · {self._driver.matched_bones} bones"
@@ -93,6 +96,8 @@ class AvatarGLWidget(QOpenGLWidget):
             # Live: hold the last pose until the face is back. Photo: do not show the previous one's.
             if pkt.static_image:
                 self.reset_pose()
+            elif self._gnm_driver is not None:
+                self._gnm_driver.forget_identity()
             return
         if self._gnm_driver is not None:
             self._gnm_driver.apply_frame(
@@ -154,14 +159,24 @@ class AvatarGLWidget(QOpenGLWidget):
     def initializeGL(self) -> None:
         self._ctx = moderngl.create_context(require=330)
         self._renderer = ModernGLAvatarRenderer(self._ctx)
-        self._swap_now(self._initial_avatar_path)
+        self._pending_avatar = self._initial_avatar_path
+
+    def _is_ready(self, path: Path) -> bool:
+        """Santa takes a few seconds to prepare, so that runs in the background while the old avatar stays."""
+        if path not in SANTAS:
+            return True
+        if path not in self._santas:
+            pool = ThreadPoolExecutor(1)
+            self._santas[path] = pool.submit(SantaHeadModel, cartoon=path == SANTA_CARTOON)
+            pool.shutdown(wait=False)
+        return self._santas[path].done()
 
     def _swap_now(self, path: Path) -> None:
         """Load an avatar, keeping the current one if that fails."""
         try:
-            if not path.exists():
+            if path not in SANTAS and not path.exists():
                 raise FileNotFoundError(f"File not found: {path}")
-            if path.suffix.lower() == ".npz":
+            if path in SANTAS or path.suffix.lower() == ".npz":
                 self._swap_gnm_head_now(path)
                 notes = ""
             else:
@@ -187,13 +202,19 @@ class AvatarGLWidget(QOpenGLWidget):
         self._gnm_driver = None
         self._renderer.set_avatar(avatar, driver)
 
-    def _swap_gnm_head_now(self, npz_path: Path) -> None:
+    def _swap_gnm_head_now(self, path: Path) -> None:
         if self._renderer is None:
             return
-        if self._gnm_model is None or self._gnm_model.path.resolve() != npz_path.resolve():
-            self._gnm_model = GnmHeadMeshModel(npz_path)
+        if path in SANTAS:
+            santa = self._santas.pop(path)  # try again next time if it failed
+            model = santa.result()
+            self._santas[path] = santa
+        else:
+            if self._gnm_model is None or self._gnm_model.path.resolve() != path.resolve():
+                self._gnm_model = GnmHeadMeshModel(path)
+            model = self._gnm_model
         driver = GnmHeadMeshDriver(
-            self._gnm_model,
+            model,
             mirror=self._mirror,
             smoothing=self._smoothing,
             expression_gain=self._expression_gain,
@@ -219,7 +240,7 @@ class AvatarGLWidget(QOpenGLWidget):
     def paintGL(self) -> None:
         if self._ctx is None or self._renderer is None:
             return
-        if self._pending_avatar is not None:
+        if self._pending_avatar is not None and self._is_ready(Path(self._pending_avatar)):
             pending = self._pending_avatar
             self._pending_avatar = None
             self._swap_now(Path(pending))

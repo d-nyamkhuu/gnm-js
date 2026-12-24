@@ -96,6 +96,7 @@ class GnmHeadMeshModel:
             )
             self.num_verts = self.template_verts.shape[0]
             self.num_faces = self.triangles.shape[0]
+            self.source_corners = tuple(self.triangles.T.astype(np.intp))
 
             # Pre-transpose flattened bases (V*3, K) for fastest BLAS matvec (~2.2 ms)
             self.expr_basis_t = np.ascontiguousarray(
@@ -112,10 +113,23 @@ class GnmHeadMeshModel:
 
             self.colors = _build_vertex_colors(d["vertex_groups"], group_names)
         self.uvs = np.zeros((self.num_verts, 2), dtype=np.float32)
+        self.num_source_verts = self.num_verts
+        # Restyled heads append parts that move with one joint (None: with none) and keep their normals
+        self.parts: list[tuple[int | None, slice]] = []
+        self.part_normals = np.zeros((self.num_verts, 3), dtype=np.float32)
 
         # Framing center (slightly above head joint so face+neck sit nicely centered)
         self.target_y = 0.255
         self.default_distance = 0.72
+
+    @property
+    def num_moving_verts(self) -> int:
+        """Vertices up to the last one that can move; the clothes come after it."""
+        return max([part.stop for joint, part in self.parts if joint is not None], default=self.num_source_verts)
+
+    def reshape(self, verts: np.ndarray, joints: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Hook for restyled heads: maps the shaped, unposed head to the mesh that is skinned and drawn."""
+        return verts, joints
 
 
 class GnmHeadMeshDriver:
@@ -133,6 +147,7 @@ class GnmHeadMeshDriver:
         self.mirror = bool(mirror)
         self.expression_gain = max(0.5, min(2.5, float(expression_gain)))
         self.use_identity = bool(use_identity)
+        self.forget_identity()
         self._smoothing_lerp = max(0.18, min(0.95, 1.0 - float(smoothing) * 0.72))
 
         self.target_expr = np.zeros(383, dtype=np.float32)
@@ -147,8 +162,9 @@ class GnmHeadMeshDriver:
         self.target_right_eye_q = quat_identity()
         self.current_right_eye_q = quat_identity()
 
-        self.cur_positions = self.model.template_verts.copy()
+        self.cur_positions = np.zeros((self.model.num_verts, 3), dtype=np.float32)
         self.cur_normals = np.zeros((self.model.num_verts, 3), dtype=np.float32)
+        self._still_mirror: bool | None = None  # the mirroring that the unmoving parts were written with
         self.dirty = True
         self._id_dirty = True
         self._cached_base_verts = self.model.template_verts.copy()
@@ -179,6 +195,7 @@ class GnmHeadMeshDriver:
             self._recompute_mesh()
 
     def reset_pose(self) -> None:
+        self.forget_identity()
         self.target_expr.fill(0.0)
         self.current_expr.fill(0.0)
         self.target_id.fill(0.0)
@@ -191,6 +208,26 @@ class GnmHeadMeshDriver:
         self.current_right_eye_q = quat_identity()
         self._id_dirty = True
         self._recompute_mesh()
+
+    def forget_identity(self) -> None:
+        """Start learning the face shape again, because the next face may be someone else's."""
+        self._id_sum = np.zeros(253, dtype=np.float32)
+        self._id_weight = 0.0
+
+    def _learn_identity(self, idc: np.ndarray) -> np.ndarray:
+        """Steady face shape from all frames so far.
+
+        A head keeps its shape, but the model reads a big smile or a yawn as a head up to 20% wider, with
+        coefficients about 6 times larger than any likely face has (their length is normally 16 to 25).
+        Such frames get almost no weight, so the head no longer grows and shrinks with the expression.
+        """
+        weight = min(1.0, 20.0 / max(float(np.linalg.norm(idc)), 1e-6)) ** 4
+        self._id_sum += weight * idc
+        self._id_weight += weight
+        if self._id_weight > 300.0:  # about 10 s of video, after which older frames fade out
+            self._id_sum *= 300.0 / self._id_weight
+            self._id_weight = 300.0
+        return self._id_sum / (self._id_weight + 0.02)  # the average head until a likely shape is seen
 
     def apply_frame(
         self,
@@ -214,7 +251,9 @@ class GnmHeadMeshDriver:
             idc[:170] = np.clip(idc[:170], -5.0, 5.0)
             idc[170:173] = np.clip(idc[170:173], -4.0, 4.0)
             idc[173:] = np.clip(idc[173:], -5.0, 5.0)
-            self.target_id[:] = idc
+            if immediate:  # a photo stands on its own
+                self.forget_identity()
+            self.target_id[:] = self._learn_identity(idc)
         else:
             self.target_id.fill(0.0)
 
@@ -257,7 +296,7 @@ class GnmHeadMeshDriver:
         m = self.model
         if self._id_dirty:
             if self.use_identity and float(np.max(np.abs(self.current_id))) > 1e-5:
-                dv_id = (m.id_basis_t @ self.current_id).reshape(m.num_verts, 3)
+                dv_id = (m.id_basis_t @ self.current_id).reshape(m.num_source_verts, 3)
                 self._cached_base_verts = m.template_verts + dv_id
                 dj_id = np.tensordot(self.current_id, m.joint_id_basis, axes=(0, 0))
                 self._cached_base_joints = m.template_joints + dj_id
@@ -267,11 +306,10 @@ class GnmHeadMeshDriver:
             self._id_dirty = False
 
         # 1. Additive 383-dim PCA expression displacement
-        dv_ex = (m.expr_basis_t @ self.current_expr).reshape(m.num_verts, 3)
-        v_local = self._cached_base_verts + dv_ex
+        dv_ex = (m.expr_basis_t @ self.current_expr).reshape(m.num_source_verts, 3)
+        v_local, j = m.reshape(self._cached_base_verts + dv_ex, self._cached_base_joints)
 
         # 2. Forward kinematics for 4 joints: neck(0) -> head(1) -> left_eye(2), right_eye(3)
-        j = self._cached_base_joints
         head_rv = quat_to_rotvec(self.current_head_q)
         r_neck = quat_to_mat3(rotvec_to_quat(*(head_rv * 0.25)))
         r_head_local = quat_to_mat3(rotvec_to_quat(*(head_rv * 0.75)))
@@ -300,33 +338,44 @@ class GnmHeadMeshDriver:
         )
 
         # 3. Linear Blend Skinning across 4 joints
-        v_out = np.zeros_like(v_local)
+        ns = m.num_source_verts
+        v_out = np.zeros((ns, 3), dtype=np.float32)
         for k in range(4):
             active = m.skin_active[k]
-            va = v_local[active] @ rots[k].T + trans[k]
+            va = v_local[:ns][active] @ rots[k].T + trans[k]
             v_out[active] += va * m.skin_weights[k][active, None]
 
-        # 4. Exact mirror reflection in screen space (zero approximation across all 383 PCA dims)
-        if self.mirror:
-            v_out[:, 0] = -v_out[:, 0]
-
-        # 5. Fast vectorized smooth vertex normals via bincount (~2x faster than np.add.at)
-        tris = m.triangles[:, [0, 2, 1]] if self.mirror else m.triangles
-        t0, t1, t2 = tris[:, 0], tris[:, 1], tris[:, 2]
+        # 4. Fast vectorized smooth vertex normals via bincount (~2x faster than np.add.at)
+        t0, t1, t2 = m.source_corners
         fn = np.cross(v_out[t1] - v_out[t0], v_out[t2] - v_out[t0])
 
-        nv = m.num_verts
         nrm = np.empty_like(v_out)
         for c in range(3):
             fc = fn[:, c]
-            nrm[:, c] = (
-                np.bincount(t0, fc, nv)
-                + np.bincount(t1, fc, nv)
-                + np.bincount(t2, fc, nv)
+            nrm[:ns, c] = (
+                np.bincount(t0, fc, ns)
+                + np.bincount(t1, fc, ns)
+                + np.bincount(t2, fc, ns)
             )
         lens = np.linalg.norm(nrm, axis=1, keepdims=True)
         nrm /= np.maximum(lens, 1e-8)
 
-        self.cur_positions = np.ascontiguousarray(v_out, dtype=np.float32)
-        self.cur_normals = np.ascontiguousarray(nrm, dtype=np.float32)
+        # 5. Exact mirror reflection in screen space (zero approximation across all 383 PCA dims)
+        if self.mirror:
+            v_out[:, 0] = -v_out[:, 0]
+            nrm[:, 0] = -nrm[:, 0]
+        self.cur_positions[:ns] = v_out
+        self.cur_normals[:ns] = nrm
+
+        # 6. Extra parts move with one joint, mirrored in the same step; those without a joint are written once
+        flip = np.array([-1.0 if self.mirror else 1.0, 1.0, 1.0], dtype=np.float32)
+        for k, part in m.parts:
+            if k is not None:
+                turn = (rots[k].T * flip).astype(np.float32)
+                self.cur_positions[part] = v_local[part] @ turn + (trans[k] * flip).astype(np.float32)
+                self.cur_normals[part] = m.part_normals[part] @ turn
+            elif self._still_mirror != self.mirror:
+                self.cur_positions[part] = v_local[part] * flip
+                self.cur_normals[part] = m.part_normals[part] * flip
+        self._still_mirror = self.mirror
         self.dirty = True

@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 
 from .gl_viewport import AvatarGLWidget
 from .gnm_head_mesh import default_gnm_head_npz_path
+from .gnm_head_santa import SANTAS
 from .openxr_mapper import OPENXR_EXPRESSION_NAMES
 from .paths import asset_path
 from .tracker_worker import TrackerWorker, TrackingPacket
@@ -210,6 +211,8 @@ class MainWindow(QMainWindow):
             self.avatar_combo.addItem(label, str(path))
         gnm_npz = default_gnm_head_npz_path()
         if gnm_npz.exists():
+            for key, name in SANTAS.items():
+                self.avatar_combo.addItem(name, str(key))
             self.avatar_combo.addItem("GNM Head (383-PCA)", "__gnm_head__")
         self.avatar_combo.addItem("Open .glb…", "__glb__")
         if initial_avatar.suffix.lower() == ".npz" and gnm_npz.exists():
@@ -217,7 +220,7 @@ class MainWindow(QMainWindow):
             if idx >= 0:
                 self.avatar_combo.setCurrentIndex(idx)
         else:
-            for i in range(len(self._avatars)):
+            for i in range(self.avatar_combo.count()):
                 if Path(self.avatar_combo.itemData(i)).resolve() == initial_avatar.resolve():
                     self.avatar_combo.setCurrentIndex(i)
                     break
@@ -445,9 +448,11 @@ class MainWindow(QMainWindow):
 
     def _on_avatar_loaded(self, path: str, notes: str) -> None:
         self._last_avatar_idx = self.avatar_combo.currentIndex()
-        self.chk_identity.setEnabled(path.lower().endswith(".npz"))
+        self.chk_identity.setEnabled(Path(path) in SANTAS or path.lower().endswith(".npz"))
         if notes:
             self.status_label.setText(f"{Path(path).name}: {notes}")
+        elif Path(path) in SANTAS:
+            self.status_label.setText("Santa is ready")
         # A photo is processed once, so a newly loaded avatar needs its result again.
         if self._last_packet is not None:
             self.viewport.apply_tracking_packet(self._last_packet)
@@ -475,6 +480,8 @@ class MainWindow(QMainWindow):
                 self.avatar_combo.setCurrentIndex(self._last_avatar_idx)
                 self.avatar_combo.blockSignals(False)
             return
+        if data in map(str, SANTAS):
+            self.status_label.setText("Getting Santa ready…")
         self.viewport.load_avatar(Path(data))
 
     def _on_identity_toggled(self, checked: bool) -> None:

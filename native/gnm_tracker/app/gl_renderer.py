@@ -81,6 +81,7 @@ uniform float u_metallic;
 uniform float u_roughness;
 uniform vec3 u_emissive;
 uniform int u_use_tex;
+uniform int u_uv_is_material;  // uv: (roughness, 0), (1 + across, along) for fur, (-1.2 - x, y) for old skin; see gnm_head_santa.py
 uniform int u_double_sided;
 uniform sampler2D u_tex;
 
@@ -132,6 +133,50 @@ vec3 acesToneMap(vec3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
+float hash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+
+float strands(vec2 p) {
+    p.x += 0.0016 * sin(p.y * 170.0) + 0.0012 * noise(p * vec2(140.0, 60.0));
+    return 0.60 * noise(p * vec2(900.0, 38.0)) + 0.40 * noise(p * vec2(2100.0, 70.0) + 17.0);
+}
+
+float crease(float d, float width) {
+    return exp(-d * d / (width * width));
+}
+
+// Height of old skin in metres, at rest position p on the GNM face: wrinkles, bags and pores
+float skinHeight(vec2 p) {
+    vec2 q = p + 0.0022 * (vec2(noise(p * 85.0), noise(p * 85.0 + 40.0)) - 0.5);
+    float ax = abs(q.x), h = 0.0;
+    float brow = 1.0 - smoothstep(0.030, 0.056, ax);
+    for (int i = 0; i < 4; i++) {
+        float line = 0.3365 + 0.0068 * float(i) + 0.0025 * cos(q.x * 62.0) - 6.0 * q.x * q.x;
+        h -= 0.00050 * brow * (0.35 + 0.9 * noise(vec2(q.x * 70.0, float(i) * 7.3))) * crease(q.y - line, 0.0011);
+    }
+    // Frown lines, crow's feet, bags under the eyes, laugh lines
+    h -= 0.00016 * crease(ax - 0.0058, 0.0012) * smoothstep(0.309, 0.315, q.y) * (1.0 - smoothstep(0.325, 0.333, q.y));
+    vec2 c = vec2(ax - 0.0465, q.y - 0.3005);
+    float r = length(c), a = atan(c.y, max(c.x, 1e-5));
+    float rays = pow(0.5 + 0.5 * cos(a * 11.0 + 0.6), 5.0) * smoothstep(-0.95, -0.6, a) * (1.0 - smoothstep(0.55, 0.9, a));
+    h -= 0.00042 * rays * step(0.0, c.x) * smoothstep(0.004, 0.008, r) * (1.0 - smoothstep(0.013, 0.024, r));
+    vec2 e = vec2((ax - 0.0315) / 1.45, q.y - 0.3035);
+    float d = length(e), under = smoothstep(0.35, 0.85, -e.y / max(d, 1e-5));
+    h -= under * (0.00034 * crease(d - 0.0118, 0.0009) + 0.00055 * crease(d - 0.0172, 0.0016) + 0.00020 * crease(d - 0.0215, 0.0010));
+    float t = clamp((0.264 - q.y) / 0.030, 0.0, 1.0);
+    h -= 0.00090 * crease(ax - 0.0200 - 0.0175 * pow(t, 0.8), 0.0023) * smoothstep(0.0, 0.15, t) * (1.0 - smoothstep(0.85, 1.0, t));
+    // Fine lines and pores
+    h += 0.00007 * noise(p * vec2(420.0, 900.0)) + 0.00005 * noise(p * 1500.0) + 0.00009 * noise(p * 230.0);
+    return h;
+}
+
 void main() {
     vec3 N = normalize(v_world_nrm);
     if (u_double_sided == 1 && !gl_FrontFacing) {
@@ -146,6 +191,36 @@ void main() {
     }
 
     float rough = clamp(u_roughness, 0.08, 1.0);
+    if (u_uv_is_material == 1 && v_uv.x >= 0.999) {
+        // Fur: shade fine strands by tilting the normal across them
+        vec2 p = vec2(v_uv.x - 1.0, v_uv.y);
+        vec3 px = dFdx(v_world_pos), py = dFdy(v_world_pos);
+        vec2 ux = dFdx(v_uv), uy = dFdy(v_uv);
+        vec3 T = cross(py, N) * ux.x + cross(N, px) * uy.x;
+        float fade = 1.0 - smoothstep(0.35, 1.3, fwidth(v_uv.x) * 900.0);
+        float h = strands(p), slope = strands(p + vec2(0.00035, 0.0)) - h;
+        if (dot(T, T) > 1e-20) N = normalize(N + normalize(T) * slope * 1.5 * fade);
+        albedo *= mix(1.0, 0.62 + 0.62 * h, 0.35 + 0.65 * fade);
+        rough = 0.88;
+    } else if (u_uv_is_material == 1 && v_uv.x < -0.5) {
+        // Old skin: tilt the normal along the slope of the wrinkles, and redden and darken it unevenly
+        vec2 p = vec2(-1.2 - v_uv.x, v_uv.y);
+        vec3 px = dFdx(v_world_pos), py = dFdy(v_world_pos);
+        vec2 ux = dFdx(p), uy = dFdy(p);
+        vec3 r1 = cross(py, N), r2 = cross(N, px);
+        float det = dot(px, r1), h = skinHeight(p), e = max(0.00022, 0.6 * length(vec2(ux.x, uy.x)));
+        vec2 slope = vec2(skinHeight(p + vec2(e, 0.0)), skinHeight(p + vec2(0.0, e))) - h;
+        if (abs(det) > 1e-14) {
+            vec3 grad = ((r1 * ux.x + r2 * uy.x) * slope.x + (r1 * ux.y + r2 * uy.y) * slope.y) / (det * e);
+            N = normalize(N - grad * min(1.0, 1.6 / max(length(grad), 1e-5)));
+        }
+        float patches = 0.6 * noise(p * 130.0) + 0.4 * noise(p * 420.0);
+        albedo *= mix(vec3(1.05, 1.03, 1.01), vec3(0.98, 0.80, 0.75), smoothstep(0.35, 0.85, patches));
+        albedo *= mix(vec3(1.0), vec3(0.72, 0.50, 0.44), clamp(-h / 0.0007, 0.0, 1.0) * 0.75);
+        rough = 0.50;
+    } else if (u_uv_is_material == 1 && v_uv.x > 0.0) {
+        rough = v_uv.x;
+    }
     float metal = clamp(u_metallic, 0.0, 1.0);
     vec3 F0 = mix(vec3(0.04), albedo, metal);
 
@@ -375,8 +450,10 @@ class ModernGLAvatarRenderer:
         if self._gnm_driver is not None and self._gnm_vao is not None:
             gd = self._gnm_driver
             if gd.dirty and self._gnm_vbo_pos is not None and self._gnm_vbo_nrm is not None:
-                self._gnm_vbo_pos.write(np.ascontiguousarray(gd.cur_positions, dtype=np.float32).tobytes())
-                self._gnm_vbo_nrm.write(np.ascontiguousarray(gd.cur_normals, dtype=np.float32).tobytes())
+                # Parts at the end that never move are only sent again when the mirroring changes
+                n = gd.model.num_verts if self._gnm_mirror_ibo != gd.mirror else gd.model.num_moving_verts
+                self._gnm_vbo_pos.write(gd.cur_positions[:n])
+                self._gnm_vbo_nrm.write(gd.cur_normals[:n])
                 if self._gnm_mirror_ibo != gd.mirror and self._gnm_ibo is not None:
                     self._gnm_ibo.write(np.ascontiguousarray(gd.indices_flat, dtype=np.uint32).tobytes())
                     self._gnm_mirror_ibo = gd.mirror
@@ -393,6 +470,7 @@ class ModernGLAvatarRenderer:
             self._prog["u_emissive"].value = (0.0, 0.0, 0.0)
             self._prog["u_double_sided"].value = 0
             self._prog["u_use_tex"].value = 0
+            self._prog["u_uv_is_material"].value = 1
 
             self.ctx.enable(moderngl.DEPTH_TEST)
             self.ctx.enable(moderngl.CULL_FACE)
@@ -417,6 +495,8 @@ class ModernGLAvatarRenderer:
                 if gp.prim.cur_normals is not None:
                     gp.vbo_nrm.write(np.ascontiguousarray(gp.prim.cur_normals, dtype=np.float32).tobytes())
             self._driver.morph_dirty = False
+
+        self._prog["u_uv_is_material"].value = 0
 
         # 3. Camera matrices
         self._upload_camera(width, height)
