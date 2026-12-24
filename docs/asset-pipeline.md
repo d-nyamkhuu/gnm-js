@@ -24,6 +24,13 @@ npm run test:avatars
 
 `npm run test:avatars` verifies every exported `.glb` against the 68-channel Khronos OpenXR order and exercises each expression in both direct and mirrored modes.
 
+The web app's two Santas (`santa-cartoon.glb` and `santa.glb`) come from the desktop app's Santas. Their script needs Google's GNM head, which the first command downloads, and takes about a minute:
+
+```bash
+uv run --project native --all-extras gnm-tracker setup --gnm-head
+uv run --project native --all-extras scripts/generate_santa_avatars.py
+```
+
 ---
 
 ## 2. Regenerate Browser Model Weights (`glr_head_small`)

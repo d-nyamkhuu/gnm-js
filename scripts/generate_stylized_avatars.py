@@ -1431,6 +1431,7 @@ class GlbWriter:
         self.materials: List[dict] = []
         self.meshes: List[dict] = []
         self.nodes: List[dict] = []
+        self.extensions: List[str] = []
 
     def _append_bytes(self, raw: bytes, target: Optional[int] = None) -> int:
         pad = (4 - (self.bin_len % 4)) % 4
@@ -1627,6 +1628,8 @@ class GlbWriter:
             "bufferViews": self.buffer_views,
             "buffers": [{"byteLength": len(bin_data)}],
         }
+        if self.extensions:
+            gltf["extensionsUsed"] = gltf["extensionsRequired"] = self.extensions
         for k in ("textures", "images", "samplers"):
             if not gltf[k]:
                 del gltf[k]

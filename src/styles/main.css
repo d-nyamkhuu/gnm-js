@@ -270,7 +270,7 @@ body {
   left: 50%;
   bottom: calc(14px + var(--safe-bottom));
   transform: translateX(-50%);
-  width: min(620px, calc(100vw - 20px));
+  width: min(700px, calc(100vw - 20px));
   display: flex;
   flex-direction: column;
   gap: 8px;

@@ -64,7 +64,10 @@ only-include = ["gnm_tracker", "LICENSES"]
 # Shared with the web app. `uv build` makes the wheel from the sdist, so both contain these files;
 # building only a wheel from a checkout leaves them out.
 [tool.hatch.build.targets.sdist.force-include]
-"../public/avatars" = "gnm_tracker/assets/avatars"
+"../public/avatars/avatar1.glb" = "gnm_tracker/assets/avatars/avatar1.glb"
+"../public/avatars/avatar2.glb" = "gnm_tracker/assets/avatars/avatar2.glb"
+"../public/avatars/avatar3.glb" = "gnm_tracker/assets/avatars/avatar3.glb"
+"../public/avatars/avatar4.glb" = "gnm_tracker/assets/avatars/avatar4.glb"
 "../public/data" = "gnm_tracker/assets/data"
 "../public/samples" = "gnm_tracker/assets/samples"
 

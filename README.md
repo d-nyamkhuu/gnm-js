@@ -154,6 +154,15 @@ Both the web app and native desktop app share **4 original procedural stylized O
 | **Mochi** | `public/avatars/avatar3.glb` | Ginger cat · tufted ears, whiskers, kitty fangs, emerald eyes, collar & gold bell |
 | **Zorp** | `public/avatars/avatar4.glb` | Lavender alien · glowing cyan antennae, pointed ears, electric-blue eyes, spacesuit |
 
+The web app also has two Santas built on Google's GNM head, with the same 68 channels. They are larger files and take longer to draw than the four above, so they suit computers better than phones:
+
+| Character | File | Design |
+| --- | --- | --- |
+| **Santa** | `public/avatars/santa-cartoon.glb` (5.3 MB) | Big round eyes, round nose, rosy cheeks |
+| **Real Santa** | `public/avatars/santa.glb` (7.2 MB) | Google's face, older, with wrinkles and gold glasses |
+
+The desktop app builds both directly from the GNM head, with more hair and all 383 expression values.
+
 The native desktop app additionally supports Google's official **GNM Head (383-PCA)** (`v4_0/gnm_head.npz`, 17,821 vertices) driven directly from all 383 PCA expression coefficients and 253-dim tracked identity:
 
 ![GNM Tracker desktop app running GNM Head 383-PCA on RTX 3050](docs/images/native_studio_gnm_head.png)
@@ -189,4 +198,5 @@ Organized into task-oriented **How-to Guides** and architectural **Explanations*
 - GNM v4.0 models (`google/gnm-v4`, `google/glr-v4`, `google/gmr-v4`, `google/gnm-expression-mapper-v4`) and bundled sample media are derived from [google/GNM](https://github.com/google/GNM) (Apache 2.0).
 - MediaPipe Face Landmarker (`face_landmarker.task` and `@mediapipe/tasks-vision`) is provided by Google MediaPipe (Apache 2.0).
 - Procedural stylized OpenXR characters (`Bloop`, `Ribbit`, `Mochi`, `Zorp`) are generated via [`scripts/generate_stylized_avatars.py`](scripts/generate_stylized_avatars.py).
+- The two Santas are derived from Google's GNM head and generated via [`scripts/generate_santa_avatars.py`](scripts/generate_santa_avatars.py).
 - Licensed under [LICENSE](./LICENSE).

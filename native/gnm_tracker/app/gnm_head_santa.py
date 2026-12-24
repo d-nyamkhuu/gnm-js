@@ -179,6 +179,7 @@ class SantaHeadModel(GnmHeadMeshModel):
             self._add_glasses(groups)
         self._add_brows(groups)
         self._add_beard(groups)
+        self.hat_part = self._count  # the first vertex of the hat; the clothes follow
         self._add_hat(groups, skull)
         self._add_clothes()
 

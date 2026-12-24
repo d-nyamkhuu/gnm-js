@@ -49,8 +49,8 @@ const loader = new GLTFLoader().register(() => ({
   name: 'skipTextureDecode',
   loadTexture: async () => null,
 }));
-for (let id = 1; id <= 4; id++) {
-  const bytes = await readFile('public/avatars/avatar' + id + '.glb');
+for (const file of ['avatar1', 'avatar2', 'avatar3', 'avatar4', 'santa-cartoon', 'santa']) {
+  const bytes = await readFile('public/avatars/' + file + '.glb');
   const { scene } = await loader.parseAsync(Uint8Array.from(bytes).buffer, '');
   const driver = new OpenXRAvatarDriver(scene);
   assert.equal(driver.stats.matchedBones, 5);
