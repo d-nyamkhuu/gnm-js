@@ -359,7 +359,7 @@ class TrackerWorker(QThread):
         if self._mapper is None:
             if not self._mapper_path.exists():
                 raise FileNotFoundError(
-                    f"Missing OpenXR mapper at {self._mapper_path}. Run native/scripts/download_assets.py."
+                    f"Missing OpenXR mapper at {self._mapper_path}. Run `gnm-tracker setup`."
                 )
             self._mapper = OpenXRExpressionMapper(self._mapper_path)
         if self._roi is None:

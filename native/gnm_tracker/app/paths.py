@@ -21,9 +21,15 @@ def default_mapper_path() -> Path:
     return default_cache_root() / "openxr_mapper" / "model.tflite"
 
 
-def _repo_data_dir() -> Path:
-    # <repo>/native/gnm_tracker/app/paths.py -> <repo>/public/data
-    return Path(__file__).resolve().parents[3] / "public" / "data"
+def asset_path(relative: str) -> Path:
+    """
+    An avatar, sample or data file, e.g. `asset_path("samples/clip_01.mp4")`.
+
+    A source checkout uses the web app's `public/` folder. The build copies the same files into
+    `gnm_tracker/assets` for installed packages (see `native/pyproject.toml`).
+    """
+    checkout = Path(__file__).resolve().parents[3] / "public" / relative
+    return checkout if checkout.exists() else Path(__file__).resolve().parents[1] / "assets" / relative
 
 
 def resolve_gnm_data_dir(data_dir: str | Path | None = None) -> Path:
@@ -31,8 +37,7 @@ def resolve_gnm_data_dir(data_dir: str | Path | None = None) -> Path:
     Find the folder holding `gnm_v4_landmarks.json` + `.bin` (needed by GLR engines only).
 
     An explicit `data_dir`, or else `$GNM_DATA_DIR`, is used as given and never silently
-    replaced. Without either, the source checkout's `public/data` and then
-    `<cache root>/gnm_data` are tried.
+    replaced. Without either, the bundled data and then `<cache root>/gnm_data` are tried.
     """
     env = os.environ.get(GNM_DATA_DIR_ENV)
     if data_dir is not None:
@@ -41,7 +46,7 @@ def resolve_gnm_data_dir(data_dir: str | Path | None = None) -> Path:
         candidates = [(f"${GNM_DATA_DIR_ENV}", Path(env))]
     else:
         candidates = [
-            ("source checkout", _repo_data_dir()),
+            ("bundled data", asset_path("data")),
             ("model cache", default_cache_root() / "gnm_data"),
         ]
 
@@ -52,6 +57,6 @@ def resolve_gnm_data_dir(data_dir: str | Path | None = None) -> Path:
     tried = "\n".join(f"  - {label}: {path}" for label, path in candidates)
     raise FileNotFoundError(
         f"GNM landmark basis not found ({' + '.join(GNM_DATA_FILES)}). Tried:\n{tried}\n"
-        f"Copy both files from the gnm-tracker repository's public/data folder, then pass "
+        f"Reinstall gnm-tracker, or copy both files from the repository's public/data folder and pass "
         f"gnm_data_dir=<folder> or set {GNM_DATA_DIR_ENV}."
     )

@@ -1,4 +1,4 @@
-"""Dark-themed native PySide6 desktop window for GNM-Native Avatar Studio."""
+"""Dark-themed native PySide6 desktop window for GNM Tracker."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 from .gl_viewport import AvatarGLWidget
 from .gnm_head_mesh import default_gnm_head_npz_path
 from .openxr_mapper import OPENXR_EXPRESSION_NAMES
+from .paths import asset_path
 from .tracker_worker import TrackerWorker, TrackingPacket
 from .trt_gmr import discover_engines
 
@@ -108,15 +109,13 @@ QSlider::handle:horizontal {
 class MainWindow(QMainWindow):
     def __init__(
         self,
-        repo_root: Path,
         initial_source: str | int,
         initial_avatar: Path,
         initial_engine: Path,
         smoke_test_sec: float = 0.0,
     ) -> None:
         super().__init__()
-        self.repo_root = repo_root
-        self.setWindowTitle("GNM-Native Avatar Studio · TensorRT 11.5")
+        self.setWindowTitle("GNM Tracker · TensorRT 11.5")
         self.resize(1240, 780)
         self.setStyleSheet(_DARK_QSS)
 
@@ -125,10 +124,10 @@ class MainWindow(QMainWindow):
             self._engines.insert(0, initial_engine)
 
         self._avatars: list[tuple[str, Path]] = [
-            ("Bloop (Monster)", repo_root / "public/avatars/avatar1.glb"),
-            ("Ribbit (Frog)", repo_root / "public/avatars/avatar2.glb"),
-            ("Mochi (Cat)", repo_root / "public/avatars/avatar3.glb"),
-            ("Zorp (Alien)", repo_root / "public/avatars/avatar4.glb"),
+            ("Bloop (Monster)", asset_path("avatars/avatar1.glb")),
+            ("Ribbit (Frog)", asset_path("avatars/avatar2.glb")),
+            ("Mochi (Cat)", asset_path("avatars/avatar3.glb")),
+            ("Zorp (Alien)", asset_path("avatars/avatar4.glb")),
         ]
         self._last_packet: TrackingPacket | None = None
         self._smoke_test_sec = smoke_test_sec
@@ -192,9 +191,9 @@ class MainWindow(QMainWindow):
         src_lay = QVBoxLayout(src_box)
         self.src_combo = QComboBox()
         self.src_combo.addItem("Webcam 0", 0)
-        self.src_combo.addItem("Sample Video (clip_01.mp4)", str(repo_root / "public/samples/clip_01.mp4"))
-        self.src_combo.addItem("Sample Photo 1 (image_01.jpg)", str(repo_root / "public/samples/image_01.jpg"))
-        self.src_combo.addItem("Sample Photo 3 (image_03.jpg)", str(repo_root / "public/samples/image_03.jpg"))
+        self.src_combo.addItem("Sample Video (clip_01.mp4)", str(asset_path("samples/clip_01.mp4")))
+        self.src_combo.addItem("Sample Photo 1 (image_01.jpg)", str(asset_path("samples/image_01.jpg")))
+        self.src_combo.addItem("Sample Photo 3 (image_03.jpg)", str(asset_path("samples/image_03.jpg")))
         self.src_combo.addItem("Open File…", "__file__")
         self._select_source_combo(initial_source)
         self._last_src_idx = self.src_combo.currentIndex()

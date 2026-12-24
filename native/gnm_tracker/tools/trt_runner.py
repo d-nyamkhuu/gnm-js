@@ -9,7 +9,7 @@ import numpy as np
 import tensorrt as trt
 from cuda.bindings import runtime as cudart
 
-from _common import check_cuda
+from ._common import check_cuda
 
 MIB = 1024 * 1024
 

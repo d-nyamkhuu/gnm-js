@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Build TensorRT 11.5 strongly-typed engines for `gmr_head`:
   1. Mixed-precision FP16 (`gmr_head_fp16.onnx` -> `gmr_head_fp16.engine`)
@@ -25,9 +24,9 @@ import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
 
-from _common import default_cache_root, invalidate, is_fresh, mark_fresh, save_onnx_external
-from evaluate_accuracy import add_check_args, build_checked_engine
-from sample_frames import collect_calib_frames
+from ._common import default_cache_root, invalidate, is_fresh, mark_fresh, save_onnx_external
+from .evaluate_accuracy import add_check_args, build_checked_engine
+from .sample_frames import collect_calib_frames
 
 
 def find_head_subgraph(model: onnx.ModelProto) -> tuple[set[int], list[str], set[str]]:
@@ -311,6 +310,7 @@ def main() -> None:
     parser.add_argument("--calib-method", choices=["percentile", "minmax"], default="percentile")
     parser.add_argument("--quantize-bmm", action="store_true")
     parser.add_argument("--skip-onnx-gen", action="store_true", help="Reuse the FP16/INT8 ONNX if it is up to date")
+    parser.add_argument("--onnx-only", action="store_true", help="Write the ONNX files without building engines")
     add_check_args(parser)
     args = parser.parse_args()
 
@@ -329,7 +329,8 @@ def main() -> None:
             invalidate(onnx_path)
             make_onnx()
             mark_fresh(onnx_path, sources, settings)
-        build_checked_engine(onnx_path, engine_path, "gmr", precision, cache_dir, args.workspace_mb, args)
+        if not args.onnx_only:
+            build_checked_engine(onnx_path, engine_path, "gmr", precision, cache_dir, args.workspace_mb, args)
 
     if args.mode in ("all", "fp16"):
         fp16_onnx = cache_dir / "gmr_head_fp16.onnx"

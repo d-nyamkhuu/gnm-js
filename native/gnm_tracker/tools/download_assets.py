@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Download the supporting assets of the native app at pinned commits, verifying every SHA-256,
 into %LOCALAPPDATA%/gnm-native-cache (outside OneDrive):
@@ -12,8 +11,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from _common import default_cache_root, download_pinned
-from model_pins import GNM_HEAD, OPENXR_MAPPER, YUNET, PinnedFile
+from ._common import default_cache_root, download_pinned
+from .model_pins import GNM_HEAD, OPENXR_MAPPER, YUNET, PinnedFile
 
 
 def main() -> None:

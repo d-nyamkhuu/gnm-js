@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Convert Google's `gmr_head/model.tflite` (v4.0, Subgraph 0 'inference') to clean
 FP32 ONNX with external data, fuse LayerNormalization blocks & opset-20 Gelu,
@@ -19,7 +18,7 @@ import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
 
-from _common import VERIFY_IMAGES, default_cache_root, invalidate, mark_fresh, save_onnx_external
+from ._common import VERIFY_IMAGES, default_cache_root, invalidate, mark_fresh, save_onnx_external
 
 # TFLite TensorType enum
 TFL_FLOAT32 = 0

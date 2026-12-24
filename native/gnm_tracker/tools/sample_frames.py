@@ -12,14 +12,13 @@ lighting or cameras. Calibrate with `--calib-media` on more varied footage if yo
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-from _common import NATIVE_DIR, SAMPLES_DIR, VERIFY_IMAGES
+from ._common import SAMPLES_DIR, VERIFY_IMAGES
 
 CLIP = SAMPLES_DIR / "clip_01.mp4"
 CALIB_CLIP_FRAMES = range(0, 60)
@@ -91,9 +90,7 @@ def collect_calib_frames(roi_size: int, max_frames: int = 96, extra_media: Seque
 
 def collect_eval_frames(roi_size: int, padding_mode: str) -> dict[str, np.ndarray]:
     """Held-out crops, located by the same face tracker that the app uses."""
-    if str(NATIVE_DIR) not in sys.path:
-        sys.path.insert(0, str(NATIVE_DIR))
-    from gnm_tracker.app.face_roi import FaceRoiTracker
+    from ..app.face_roi import FaceRoiTracker
 
     roi = FaceRoiTracker(roi_size=roi_size, expansion_factor=0.2)
     roi.set_roi_config(roi_size, padding_mode)

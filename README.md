@@ -116,13 +116,13 @@ See runnable examples in [`examples/custom-threejs-avatar.ts`](examples/custom-t
 
 ## Use as a Native Python SDK (`gnm_tracker`)
 
-If you are building a Python pipeline (OpenCV, PyTorch, Blender, Unreal/Maya bridge, or WebSocket/OSC streamer) on an NVIDIA GPU, install the headless TensorRT package (`uv pip install -e ./native`, zero PySide6/OpenGL required):
+If you are building a Python pipeline (OpenCV, PyTorch, Blender, Unreal/Maya bridge, or WebSocket/OSC streamer) on an NVIDIA GPU, install the Python package with `uv add "gnm-tracker[all]"` and run `uv run gnm-tracker setup` once to download a model and build its engine:
 
 ```python
 from gnm_tracker import GnmTrtTracker, OpenXRIdx
 
 with GnmTrtTracker(mode="gmr") as tracker:
-    frame = tracker.predict("public/samples/image_03.jpg", static_image=True)
+    frame = tracker.predict("photo.jpg")
     print(frame.openxr_weights[OpenXRIdx.JAW_DROP], frame.head_rotvec, frame.openxr_dict())
 
     for f in tracker.stream(0, max_frames=120):  # live webcam (MJPG) or video path
@@ -150,7 +150,7 @@ Both the web app and native desktop app share **4 original procedural stylized O
 
 The native desktop app additionally supports Google's official **GNM Head (383-PCA)** (`v4_0/gnm_head.npz`, 17,821 vertices) driven directly from all 383 PCA expression coefficients and 253-dim tracked identity:
 
-![GNM-Native Desktop App running GNM Head 383-PCA on RTX 3050](docs/images/native_studio_gnm_head.png)
+![GNM Tracker desktop app running GNM Head 383-PCA on RTX 3050](docs/images/native_studio_gnm_head.png)
 
 ---
 

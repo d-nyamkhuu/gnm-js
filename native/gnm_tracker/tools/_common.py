@@ -1,27 +1,18 @@
-"""Shared cache-path, download, artefact-freshness, ONNX and TensorRT helpers for native scripts."""
+"""Shared cache-path, download, artefact-freshness, ONNX and TensorRT helpers for the model tools."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import shutil
 import time
 from collections.abc import Sequence
 from pathlib import Path
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-NATIVE_DIR = SCRIPT_DIR.parent
-REPO_ROOT = NATIVE_DIR.parent
-SAMPLES_DIR = REPO_ROOT / "public" / "samples"
+from ..app.paths import asset_path, default_cache_root
+
+SAMPLES_DIR = asset_path("samples")
 VERIFY_IMAGES = (SAMPLES_DIR / "image_01.jpg", SAMPLES_DIR / "image_03.jpg")
-
-
-def default_cache_root() -> Path:
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        return Path(local_app_data) / "gnm-native-cache"
-    return Path.home() / ".cache" / "gnm-native-cache"
 
 
 def check_cuda(res, ctx: str = "CUDA") -> None:

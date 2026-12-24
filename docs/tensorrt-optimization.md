@@ -55,7 +55,7 @@ How to read the tables:
 
 - **Latency** is the originally recorded run. Repeat runs on the same laptop gave 25.5–26.1 / 19.7–20.2 / 16.0–17.8 ms for `gmr_head` and 99.5–99.9 / 60.7–61.0 / 47.2–47.3 ms for `glr_head_large`, so expect the INT8 engines to land between 56 and 62 FPS and near 21 FPS.
 - **GPU memory** is what loading that engine added. The whole-device figure in brackets also counts about 790 MB that was in use before the engine was loaded, mostly by the CUDA runtime. The running app adds its OpenGL renderer: 1,592 MB (`gmr_head` INT8) and 1,550 MB (`glr_head_large` INT8) for the whole device.
-- **Error** is measured by [`evaluate_accuracy.py`](../native/scripts/evaluate_accuracy.py) against the FP32 TFLite model on 14 held-out images: 12 frames from the end of the sample clip and the two sample photos. None are used for calibration. This is a small set: the clip and one photo show the same person, so only the other photo shows an unseen face.
+- **Error** is measured by [`evaluate_accuracy.py`](../native/gnm_tracker/tools/evaluate_accuracy.py) against the FP32 TFLite model on 14 held-out images: 12 frames from the end of the sample clip and the two sample photos. None are used for calibration. This is a small set: the clip and one photo show the same person, so only the other photo shows an unseen face.
 - **TFLite CPU** times are single calls without warmup, so treat them as orders of magnitude. No script in this repository reproduces them.
 
 ![FlashAttention + SmoothQuant INT8 cut latency 1.6-2.2x on RTX 3050 4 GB](images/rtx3050_tensorrt_benchmarks.png)
@@ -93,18 +93,18 @@ Google distributes `gmr_head` and `glr_head_large` as **JAX-exported FP32 TFLite
 ![Four conversion steps from TFLite to TensorRT INT8, with size, latency and accuracy after each step](images/tensorrt_conversion_pipeline.svg)
 
 ### Stage 1: Zero-Copy `mmap` TFLite → FP32 ONNX with Fused `LayerNormalization`
-- **Scripts:** [`convert_gmr_to_onnx.py`](../native/scripts/convert_gmr_to_onnx.py), [`convert_and_build_glr_large.py`](../native/scripts/convert_and_build_glr_large.py)
+- **Scripts:** [`convert_gmr_to_onnx.py`](../native/gnm_tracker/tools/convert_gmr_to_onnx.py), [`convert_and_build_glr_large.py`](../native/gnm_tracker/tools/convert_and_build_glr_large.py)
 - Reads the >1.5 GB FlatBuffer via `mmap` (`TfliteMmapReader`) to avoid RAM spikes and emits external `.onnx.data` tensors.
 - Pattern-matches decomposed TFLite LayerNorm subgraphs (`Mean → Sub → SquaredDifference → Mean → Add(eps) → Rsqrt → Mul → Mul(gamma) → Add(beta)`) into native ONNX `LayerNormalization` (**78** fused in `gmr_head`, **64** fused in `glr_head_large`).
 - Both scripts compare the ONNX model with `ai_edge_litert` and exit with an error above a limit (`--max-err`, `--max-fp32-px`). Measured: `gmr_head` max error `9.15e-5`; `glr_head_large` mean landmark error `0.0002 px`, worst point `0.005 px`.
 
 ### Stage 2: Strongly-Typed Mixed-Precision FP16
-- **Script:** [`build_trt_gmr.py`](../native/scripts/build_trt_gmr.py)
+- **Script:** [`build_trt_gmr.py`](../native/gnm_tracker/tools/build_trt_gmr.py)
 - **TensorRT 11.5 is strictly strongly-typed:** legacy `BuilderFlag.FP16`, `BuilderFlag.INT8`, and `IInt8EntropyCalibrator2` are removed. Precision is defined solely by ONNX tensor dtypes and explicit `QuantizeLinear`/`DequantizeLinear` (Q/DQ) nodes.
 - Converts the heavy ViT backbone and cross-attention decoder to **FP16**, while deliberately keeping the final regression heads (`fc_indices[-4:]` for GMR, `[-2:]` for GLR) and 6D-rotation / `unwarp` / `softplus` decode math in **FP32** so pose and landmarks keep full precision where it matters most.
 
 ### Stage 3: ONNX Opset-23 FlashAttention Fusion (`1.35×` to `1.69×` Faster)
-- **Script:** [`fuse_flash_attention.py`](../native/scripts/fuse_flash_attention.py)
+- **Script:** [`fuse_flash_attention.py`](../native/gnm_tracker/tools/fuse_flash_attention.py)
 - Matches both JAX→TFLite attention topologies:
   - **14-node pattern** (with 4D↔3D `Reshape` wrappers around BMMs) in `glr_head_large` → **33 / 35** fused.
   - **8-node pattern** (direct 4D BMMs) in `gmr_head` → **43 / 43** fused.
@@ -112,7 +112,7 @@ Google distributes `gmr_head` and `glr_head_large` as **JAX-exported FP32 TFLite
 - TensorRT 11.5 compiles opset-23 `Attention` directly into Ampere **FlashAttention (`_gemm_mha_v2`)** kernels — cutting `glr_head_large` from **99.5 → 59.0 ms** and `gmr_head` from **26.2 → 19.5 ms** with no measurable loss of accuracy. The script stops if fewer than 90% of the blocks match (`--min-fused`).
 
 ### Stage 4: GPU-Calibrated SmoothQuant INT8 (`+18%` to `+30%` Faster, `-29%` Smaller)
-- **Script:** [`build_smoothquant_int8.py`](../native/scripts/build_smoothquant_int8.py)
+- **Script:** [`build_smoothquant_int8.py`](../native/gnm_tracker/tools/build_smoothquant_int8.py)
 
 Four findings drove the final INT8 recipe:
 

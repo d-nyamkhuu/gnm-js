@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
 
 [project]
 name = "gnm-tracker"
@@ -8,8 +8,9 @@ version = "0.2.0"
 description = "Headless NVIDIA TensorRT 11.5 Python SDK & desktop studio for Google GNM v4.0 (gmr_head & glr_head_large)"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-license = "MIT"
-license-files = ["LICENSE"]
+# The bundled GNM data and sample media are Apache 2.0.
+license = "MIT AND Apache-2.0"
+license-files = ["LICENSE", "LICENSES/*"]
 authors = [{ name = "Nyamkhuu Demberelsuren" }]
 keywords = ["gnm", "openxr", "face-tracking", "avatar", "blendshapes", "tensorrt", "cuda"]
 classifiers = [
@@ -23,8 +24,11 @@ dependencies = [
     "pillow>=10.4.0",
     "opencv-python>=4.10.0,<6",
     "cuda-python>=12.0",
-    "tensorrt-cu13>=11.0",
+    "tensorrt-cu13>=11.0,<12",
 ]
+
+[project.scripts]
+gnm-tracker = "gnm_tracker.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/d-nyamkhuu/gnm-tracker/tree/main/native"
@@ -46,5 +50,23 @@ all = [
     "gnm-tracker[app,build]",
 ]
 
-[tool.setuptools]
-packages = ["gnm_tracker", "gnm_tracker.app"]
+# What native/tests need. TensorRT is replaced by a stand-in there, so CI installs only this group.
+[dependency-groups]
+test = [
+    "numpy>=1.26.0",
+    "pillow>=10.4.0",
+    "opencv-python-headless>=4.10.0,<6",
+]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["gnm_tracker", "LICENSES"]
+
+# Shared with the web app. `uv build` makes the wheel from the sdist, so both contain these files;
+# building only a wheel from a checkout leaves them out.
+[tool.hatch.build.targets.sdist.force-include]
+"../public/avatars" = "gnm_tracker/assets/avatars"
+"../public/data" = "gnm_tracker/assets/data"
+"../public/samples" = "gnm_tracker/assets/samples"
+
+[tool.hatch.build.targets.wheel]
+packages = ["gnm_tracker"]

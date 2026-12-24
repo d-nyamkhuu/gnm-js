@@ -294,7 +294,7 @@ class MainWindowTests(WorkerCase):
         engines = [self.dir / n for n in ("gmr_a.engine", "gmr_b.engine", "gmr_bad.engine")]
         with mock.patch.object(mw, "AvatarGLWidget", FakeViewport), \
                 mock.patch.object(mw, "discover_engines", lambda: list(engines)):
-            win = mw.MainWindow(self.dir, self.file(source), self.dir / "public/avatars/avatar1.glb", self.dir / engine)
+            win = mw.MainWindow(self.file(source), self.dir / "public/avatars/avatar1.glb", self.dir / engine)
         self.addCleanup(lambda: (win.worker.request_stop(), win.worker.wait(5000)))
         return win
 

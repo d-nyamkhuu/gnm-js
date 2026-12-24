@@ -103,7 +103,7 @@ def _select_engine(mode: TrackerMode, engine: str | Path | None) -> Path:
     if not found:
         raise FileNotFoundError(
             f"No TensorRT .engine found for mode='{mode}'. "
-            "Build engines first via native/scripts/ (see native/README.md) or pass engine=<path>."
+            "Run `gnm-tracker setup` to build one, or pass engine=<path>."
         )
     return found[0]
 
@@ -137,7 +137,7 @@ class GnmTrtTracker:
     Supports `with GnmTrtTracker(...) as tracker:` for automatic GPU cleanup.
 
     `gnm_data_dir` (GLR only) is the folder with `gnm_v4_landmarks.json` / `.bin`. It defaults
-    to `$GNM_DATA_DIR`, then the source checkout, then `<cache root>/gnm_data`.
+    to `$GNM_DATA_DIR`, then the bundled data, then `<cache root>/gnm_data`.
     """
 
     def __init__(
@@ -156,7 +156,7 @@ class GnmTrtTracker:
         self._mapper_path = Path(mapper_path) if mapper_path is not None else default_mapper_path()
         if not self._mapper_path.exists():
             raise FileNotFoundError(
-                f"OpenXR mapper not found at {self._mapper_path}. Run native/scripts/download_assets.py."
+                f"OpenXR mapper not found at {self._mapper_path}. Run `gnm-tracker setup`."
             )
 
         self.postprocess = bool(postprocess)

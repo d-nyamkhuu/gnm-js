@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Fast GPU-side SmoothQuant + per-channel symmetric INT8 (Q/DQ) builder for
 TensorRT 11.5 FlashAttention ONNX models (`gmr_head` & `glr_head_large`).
@@ -39,7 +38,7 @@ import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
 
-from _common import (
+from ._common import (
     default_cache_root,
     invalidate,
     is_fresh,
@@ -47,9 +46,9 @@ from _common import (
     save_onnx_external,
     serialize_trt_engine,
 )
-from evaluate_accuracy import SPECS, add_check_args, build_checked_engine
-from sample_frames import collect_calib_frames
-from trt_runner import TrtRunner
+from .evaluate_accuracy import SPECS, add_check_args, build_checked_engine
+from .sample_frames import collect_calib_frames
+from .trt_runner import TrtRunner
 
 
 def identify_quantizable_fcs(model: onnx.ModelProto, min_cols: int = 64) -> tuple[list[int], dict[str, list[int]]]:

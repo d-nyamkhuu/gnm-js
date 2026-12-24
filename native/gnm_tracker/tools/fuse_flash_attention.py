@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Fuse JAX->TFLite->ONNX multi-head attention blocks (`Transpose+Reshape+BMM+Softmax+
 Transpose+BMM+Transpose`) into standard ONNX opset-23 `Attention` nodes (`scale=1.0`,
@@ -14,8 +13,8 @@ from pathlib import Path
 import onnx
 from onnx import helper
 
-from _common import save_onnx_external
-from evaluate_accuracy import SPECS, add_check_args, build_checked_engine
+from ._common import save_onnx_external
+from .evaluate_accuracy import SPECS, add_check_args, build_checked_engine
 
 
 def _get_perm(node: onnx.NodeProto) -> list[int] | None:
@@ -174,13 +173,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Fuse attention blocks and build the FlashAttention engine")
     parser.add_argument("--in-onnx", type=Path, required=True)
     parser.add_argument("--out-onnx", type=Path, required=True)
-    parser.add_argument("--out-engine", type=Path, required=True)
+    parser.add_argument("--out-engine", type=Path, help="Also build and check an engine (default: ONNX only)")
     parser.add_argument("--workspace-mb", type=int, default=1536)
     parser.add_argument("--min-fused", type=float, default=0.9, help="Smallest fraction of blocks that must fuse")
     add_check_args(parser)
     args = parser.parse_args()
 
     input_name = fuse_attention_to_opset23(args.in_onnx, args.out_onnx, args.min_fused)
+    if args.out_engine is None:
+        return
     model = next(m for m, spec in SPECS.items() if spec.input_name == input_name)
     # model.tflite, the reference, sits next to the ONNX files
     build_checked_engine(

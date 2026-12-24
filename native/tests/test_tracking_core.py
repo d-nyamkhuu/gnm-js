@@ -70,7 +70,7 @@ class FaceRoiTests(unittest.TestCase):
 
     def test_missing_detector_is_a_clear_error(self):
         with mock.patch.object(face_roi.FaceRoiTracker, "_init_haar", lambda s, p: p.append("no Haar cascade")):
-            with self.assertRaisesRegex(face_roi.FaceDetectorUnavailable, "download_assets"):
+            with self.assertRaisesRegex(face_roi.FaceDetectorUnavailable, "gnm-tracker setup"):
                 face_roi.FaceRoiTracker(yunet_path=Path("missing.onnx"))
 
     @unittest.skipIf(hasattr(cv2, "CascadeClassifier"), "OpenCV 4 still has Haar")

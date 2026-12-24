@@ -35,7 +35,7 @@ You need these source files, all Apache 2.0:
 | File | Where to get it |
 | --- | --- |
 | `glr_head_small/model.tflite` and `metadata.json` | [`google/glr-v4`](https://huggingface.co/google/glr-v4), folder `v4_0/tflite/glr_head_small/`. The current weights came from a `model.tflite` of 33,359,088 bytes, SHA-256 `3bc19356b095dd4973e9781c771eb0838787f7dc5c3e1544b56c7670d01cb174`. |
-| `gnm_head.npz` | `native/scripts/download_assets.py --gnm-head` |
+| `gnm_head.npz` | `uv run --project native gnm-tracker setup --gnm-head`, or `python -m gnm_tracker.tools.download_assets --gnm-head` without a GPU |
 | `gnm_head_pca_to_openxr/metadata.json` | [`google/gnm-expression-mapper-v4`](https://huggingface.co/google/gnm-expression-mapper-v4) |
 
 ### Step 1: Convert `glr_head_small/model.tflite` → FP32 and FP16 ONNX

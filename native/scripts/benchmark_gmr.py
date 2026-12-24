@@ -22,9 +22,9 @@ from pathlib import Path
 
 import numpy as np
 
-from _common import default_cache_root
-from evaluate_accuracy import SPECS, heldout_reference
-from trt_runner import TrtRunner
+from gnm_tracker.tools._common import default_cache_root
+from gnm_tracker.tools.evaluate_accuracy import SPECS, heldout_reference
+from gnm_tracker.tools.trt_runner import TrtRunner
 
 
 def benchmark_engine(engine_path: Path, sample: np.ndarray, warmup: int, iters: int, soak_sec: float) -> dict:

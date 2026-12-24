@@ -59,7 +59,7 @@ class FaceRoiTracker:
         if self._yunet is None and self._haar is None:
             raise FaceDetectorUnavailable(
                 f"No face detector available (OpenCV {cv2.__version__}): {'; '.join(problems)}. "
-                "Run native/scripts/download_assets.py to fetch the YuNet model."
+                "Run `gnm-tracker setup` to fetch the YuNet model."
             )
 
     def _init_yunet(self, path: Path, problems: list[str]) -> None:

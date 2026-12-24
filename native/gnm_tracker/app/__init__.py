@@ -1,1 +1,1 @@
-"""GNM-Native desktop application package."""
+"""GNM Tracker desktop application package."""

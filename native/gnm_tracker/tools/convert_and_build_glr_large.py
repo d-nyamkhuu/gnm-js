@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Convert Google's `glr_head_large/model.tflite` (v4.0, 448x448 -> 729 landmarks)
 to clean FP32 ONNX (external data, fused LayerNormalization & opset-20 Gelu),
@@ -17,7 +16,7 @@ import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
 
-from _common import (
+from ._common import (
     VERIFY_IMAGES,
     default_cache_root,
     invalidate,
@@ -25,7 +24,7 @@ from _common import (
     mark_fresh,
     save_onnx_external,
 )
-from convert_gmr_to_onnx import (
+from .convert_gmr_to_onnx import (
     ACT_NONE,
     ACT_RELU,
     ACT_RELU6,
@@ -39,7 +38,7 @@ from convert_gmr_to_onnx import (
     TfliteMmapReader,
     calc_same_pads,
 )
-from evaluate_accuracy import add_check_args, build_checked_engine
+from .evaluate_accuracy import add_check_args, build_checked_engine
 
 
 def convert_glr_to_onnx(tflite_path: Path) -> tuple[onnx.ModelProto, dict[str, int]]:
@@ -543,6 +542,7 @@ def main() -> None:
     parser.add_argument("--workspace-mb", type=int, default=1024)
     parser.add_argument("--force", action="store_true", help="Convert again even if the ONNX files are up to date")
     parser.add_argument("--max-fp32-px", type=float, default=0.05, help="Largest allowed FP32 ONNX landmark error")
+    parser.add_argument("--onnx-only", action="store_true", help="Write the ONNX files without building the engine")
     add_check_args(parser)
     args = parser.parse_args()
 
@@ -578,7 +578,8 @@ def main() -> None:
     else:
         print(f"Reusing {fp16_onnx.name}: its FP32 source is unchanged.")
 
-    build_checked_engine(fp16_onnx, engine_path, "glr", "fp16", cd, args.workspace_mb, args)
+    if not args.onnx_only:
+        build_checked_engine(fp16_onnx, engine_path, "glr", "fp16", cd, args.workspace_mb, args)
 
 
 if __name__ == "__main__":

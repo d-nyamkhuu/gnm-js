@@ -1,9 +1,8 @@
-#!/usr/bin/env python3
 """
 Measure how far a TensorRT engine is from the original FP32 TFLite model, on held-out frames
 (see sample_frames.py), and exit with status 1 if any error is above its limit.
 
-    python evaluate_accuracy.py --model gmr --engine gmr_head_sq_int8_flash.engine
+    python -m gnm_tracker.tools.evaluate_accuracy --model gmr --engine gmr_head_sq_int8_flash.engine
 
 The build scripts run the same check through `build_checked_engine`, so a bad build fails there too.
 
@@ -20,14 +19,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from _common import NATIVE_DIR, build_trt_engine, default_cache_root, sha256_file
+from ._common import build_trt_engine, default_cache_root, sha256_file
 
 
 @dataclass(frozen=True)
@@ -91,7 +89,7 @@ class AccuracyError(SystemExit):
 
 def heldout_reference(model: str, cache_dir: Path) -> dict[str, dict[str, np.ndarray]]:
     """Held-out inputs with FP32 TFLite outputs. Slow on the CPU, so the result is cached."""
-    from sample_frames import collect_eval_frames
+    from .sample_frames import collect_eval_frames
 
     spec = SPECS[model]
     tflite = cache_dir / "model.tflite"
@@ -130,10 +128,8 @@ def _rotation_error_deg(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def _gmr_metrics(got: list[dict], ref: list[dict]) -> tuple[dict[str, float], list[float]]:
-    if str(NATIVE_DIR) not in sys.path:
-        sys.path.insert(0, str(NATIVE_DIR))
-    from gnm_tracker.app.openxr_mapper import OpenXRExpressionMapper
-    from gnm_tracker.app.paths import default_mapper_path
+    from ..app.openxr_mapper import OpenXRExpressionMapper
+    from ..app.paths import default_mapper_path
 
     mapper = OpenXRExpressionMapper(default_mapper_path())
     weights, rel, head, eye = [], [], [], []
@@ -176,7 +172,7 @@ def _glr_metrics(got: list[dict], ref: list[dict]) -> tuple[dict[str, float], li
 
 def measure(model: str, engine: Path, cache_dir: Path) -> tuple[dict[str, float], dict[str, float]]:
     """Returns (metrics over all held-out frames, main error per frame)."""
-    from trt_runner import TrtRunner
+    from .trt_runner import TrtRunner
 
     refs = heldout_reference(model, cache_dir)
     with TrtRunner(engine) as runner:

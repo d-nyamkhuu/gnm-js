@@ -16,14 +16,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       # TensorRT is replaced by a stand-in, and the desktop app tests are skipped without PySide6.
-      - name: Install dependencies
-        run: pip install "numpy>=1.26" "pillow>=10.4" "opencv-python-headless>=4.10,<6"
-
       - name: Run tests
-        run: python -m unittest discover -s native/tests
+        run: uv run --project native --locked --only-group test python -m unittest discover -s native/tests
