@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 906" width="1200" height="906" role="img" aria-labelledby="title desc" font-family="'Segoe UI', Arial, Helvetica, sans-serif">
+<title id="title">Three threads keep a slow webcam from freezing the 3D view</title>
+<desc id="desc">A capture thread keeps the newest webcam frame. The tracker thread crops the face, runs one TensorRT engine and maps the result to avatar channels. The Qt main thread smooths and draws the avatar.</desc>
+<defs><marker id="arrow-64748B" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto" overflow="visible"><path d="M-2 0L9 5L-2 10z" fill="#64748B"/></marker><marker id="arrow-1D4ED8" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto" overflow="visible"><path d="M-2 0L9 5L-2 10z" fill="#1D4ED8"/></marker><marker id="arrow-4F46E5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto" overflow="visible"><path d="M-2 0L9 5L-2 10z" fill="#4F46E5"/></marker><marker id="arrow-047857" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto" overflow="visible"><path d="M-2 0L9 5L-2 10z" fill="#047857"/></marker><marker id="arrow-C2410C" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto" overflow="visible"><path d="M-2 0L9 5L-2 10z" fill="#C2410C"/></marker><filter id="shadow" x="-5%" y="-10%" width="110%" height="130%"><feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#0F172A" flood-opacity="0.10"/></filter></defs>
+<rect x="0.5" y="0.5" width="1199" height="905" rx="10" fill="#F8FAFC" stroke="#D5DCE6"/>
+<text x="40" y="50" font-size="26" font-weight="700" xml:space="preserve"><tspan fill="#111827">Three threads keep a slow webcam </tspan><tspan fill="#1D4ED8">from freezing the 3D view</tspan></text>
+<text x="40" y="78" font-size="15" fill="#5B6472">Components inside the desktop app, which runs as one Python process (C4 level 3)</text>
+<rect x="235" y="122" width="270" height="136" rx="12" fill="#F1F5F9" stroke="#475569" stroke-width="1.25" stroke-dasharray="6 5"/>
+<rect x="367.32" y="108" width="123.68" height="28" rx="14" fill="#FFFFFF" stroke="#475569" stroke-width="1.25"/>
+<text x="379.32" y="127" font-size="14" fill="#475569" font-weight="700">Capture thread</text>
+<rect x="235" y="316" width="930" height="232" rx="12" fill="#EFF4FF" stroke="#1D4ED8" stroke-width="1.25" stroke-dasharray="6 5"/>
+<rect x="829.233" y="302" width="321.767" height="28" rx="14" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.25"/>
+<text x="841.233" y="321" font-size="14" fill="#1D4ED8" font-weight="700">Tracker thread, the only one that uses CUDA</text>
+<rect x="235" y="612" width="930" height="226" rx="12" fill="#F1F5F9" stroke="#475569" stroke-width="1.25" stroke-dasharray="6 5"/>
+<rect x="1026.9" y="598" width="124.1" height="28" rx="14" fill="#FFFFFF" stroke="#475569" stroke-width="1.25"/>
+<text x="1038.9" y="617" font-size="14" fill="#475569" font-weight="700">Qt main thread</text>
+<rect x="40" y="148" width="145" height="58" rx="8" fill="#EEF1F5" stroke="#94A3B8" stroke-width="1.25" stroke-dasharray="5 4"/>
+<text x="54" y="175" font-size="16" fill="#111827" font-weight="700">Webcam</text>
+<text x="54" y="193" font-size="13" fill="#5B6472">[MJPG video]</text>
+<rect x="40" y="404" width="145" height="58" rx="8" fill="#EEF1F5" stroke="#94A3B8" stroke-width="1.25" stroke-dasharray="5 4"/>
+<text x="54" y="431" font-size="16" fill="#111827" font-weight="700">Video, photo</text>
+<text x="54" y="449" font-size="13" fill="#5B6472">[File]</text>
+<rect x="40" y="696" width="145" height="58" rx="8" fill="#EEF1F5" stroke="#94A3B8" stroke-width="1.25" stroke-dasharray="5 4"/>
+<text x="54" y="723" font-size="16" fill="#111827" font-weight="700">Avatar</text>
+<text x="54" y="741" font-size="13" fill="#5B6472">[.glb or .npz file]</text>
+<rect x="250" y="148" width="240" height="96" rx="8" fill="#FFFFFF" stroke="#D5DCE6" stroke-width="1.25" filter="url(#shadow)"/>
+<rect x="262" y="160" width="34" height="34" rx="8" fill="#F1F5F9" stroke="none" stroke-width="1.25"/>
+<g transform="translate(269 167) scale(0.84)" fill="none" stroke="#475569" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M16 10l6-3v10l-6-3z"/></g>
+<text x="306" y="175" font-size="16" fill="#111827" font-weight="700">_AsyncCameraReader</text>
+<text x="306" y="193" font-size="13" fill="#5B6472">[Python thread]</text>
+<text x="264" y="217" font-size="14" fill="#374151">Keeps only the newest frame</text>
+<rect x="250" y="381" width="205" height="104" rx="8" fill="#FFFFFF" stroke="#D5DCE6" stroke-width="1.25" filter="url(#shadow)"/>
+<rect x="262" y="393" width="34" height="34" rx="8" fill="#F1F5F9" stroke="none" stroke-width="1.25"/>
+<g transform="translate(269 400) scale(0.84)" fill="none" stroke="#475569" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 2v15h15M2 7h15v15"/></g>
+<text x="306" y="408" font-size="16" fill="#111827" font-weight="700">FaceRoiTracker</text>
+<text x="306" y="426" font-size="13" fill="#5B6472">[OpenCV · YuNet]</text>
+<text x="264" y="450" font-size="14" fill="#374151">Finds the face and crops</text>
+<text x="264" y="469" font-size="14" fill="#374151">it to 252² or 448² pixels</text>
+<rect x="572" y="344" width="232" height="84" rx="8" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.25" filter="url(#shadow)"/>
+<rect x="584" y="356" width="34" height="34" rx="8" fill="#EFF4FF" stroke="none" stroke-width="1.25"/>
+<g transform="translate(591 363) scale(0.84)" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></g>
+<text x="628" y="371" font-size="16" fill="#111827" font-weight="700">GmrTrtEngine</text>
+<text x="628" y="389" font-size="13" fill="#1D4ED8">[TensorRT · gmr_head]</text>
+<text x="586" y="413" font-size="14" fill="#374151">Predicts the face directly</text>
+<rect x="572" y="450" width="232" height="84" rx="8" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.25" filter="url(#shadow)"/>
+<rect x="584" y="462" width="34" height="34" rx="8" fill="#EFF4FF" stroke="none" stroke-width="1.25"/>
+<g transform="translate(591 469) scale(0.84)" fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></g>
+<text x="628" y="477" font-size="16" fill="#111827" font-weight="700">GlrTrtEngine</text>
+<text x="628" y="495" font-size="13" fill="#1D4ED8">[TensorRT + NumPy]</text>
+<text x="586" y="519" font-size="14" fill="#374151">729 landmarks, then 3D fit</text>
+<rect x="880" y="381" width="274" height="104" rx="8" fill="#FFFFFF" stroke="#D5DCE6" stroke-width="1.25" filter="url(#shadow)"/>
+<rect x="892" y="393" width="34" height="34" rx="8" fill="#F1F5F9" stroke="none" stroke-width="1.25"/>
+<g transform="translate(899 400) scale(0.84)" fill="none" stroke="#475569" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h7M3 12h7M3 18h7M14 6h7M14 12h7M14 18h7"/></g>
+<text x="936" y="408" font-size="16" fill="#111827" font-weight="700">OpenXRExpressionMapper</text>
+<text x="936" y="426" font-size="13" fill="#5B6472">[NumPy · small neural net]</text>
+<text x="894" y="450" font-size="14" fill="#374151">Converts to 68 avatar channels,</text>
+<text x="894" y="469" font-size="14" fill="#374151">then a filter smooths them</text>
+<rect x="250" y="673" width="205" height="104" rx="8" fill="#FFFFFF" stroke="#D5DCE6" stroke-width="1.25" filter="url(#shadow)"/>
+<rect x="262" y="685" width="34" height="34" rx="8" fill="#F1F5F9" stroke="none" stroke-width="1.25"/>
+<g transform="translate(269 692) scale(0.84)" fill="none" stroke="#475569" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></g>
+<text x="306" y="700" font-size="16" fill="#111827" font-weight="700">AvatarGLWidget</text>
+<text x="306" y="718" font-size="13" fill="#5B6472">[QOpenGLWidget]</text>
+<text x="264" y="742" font-size="14" fill="#374151">Moves smoothly between</text>
+<text x="264" y="761" font-size="14" fill="#374151">tracker results</text>
+<rect x="572" y="640" width="232" height="84" rx="8" fill="#FFFFFF" stroke="#D5DCE6" stroke-width="1.25" filter="url(#shadow)"/>
+<rect x="584" y="652" width="34" height="34" rx="8" fill="#F1F5F9" stroke="none" stroke-width="1.25"/>
+<g transform="translate(591 659) scale(0.84)" fill="none" stroke="#475569" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10"/></g>
+<text x="628" y="667" font-size="16" fill="#111827" font-weight="700">GnmHeadMeshDriver</text>
+<text x="628" y="685" font-size="13" fill="#5B6472">[NumPy]</text>
+<text x="586" y="709" font-size="14" fill="#374151">Uses all 383 values</text>
+<rect x="572" y="740" width="232" height="84" rx="8" fill="#FFFFFF" stroke="#D5DCE6" stroke-width="1.25" filter="url(#shadow)"/>
+<rect x="584" y="752" width="34" height="34" rx="8" fill="#F1F5F9" stroke="none" stroke-width="1.25"/>
+<g transform="translate(591 759) scale(0.84)" fill="none" stroke="#475569" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l9 5v10l-9 5-9-5V7z M3 7l9 5 9-5 M12 12v10"/></g>
+<text x="628" y="767" font-size="16" fill="#111827" font-weight="700">OpenXRAvatarDriver</text>
+<text x="628" y="785" font-size="13" fill="#5B6472">[NumPy]</text>
+<text x="586" y="809" font-size="14" fill="#374151">Uses the 68 channels</text>
+<rect x="880" y="673" width="274" height="104" rx="8" fill="#FFFFFF" stroke="#D5DCE6" stroke-width="1.25" filter="url(#shadow)"/>
+<rect x="892" y="685" width="34" height="34" rx="8" fill="#F1F5F9" stroke="none" stroke-width="1.25"/>
+<g transform="translate(899 692) scale(0.84)" fill="none" stroke="#475569" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></g>
+<text x="936" y="700" font-size="16" fill="#111827" font-weight="700">ModernGLAvatarRenderer</text>
+<text x="936" y="718" font-size="13" fill="#5B6472">[OpenGL 3.3]</text>
+<text x="894" y="742" font-size="14" fill="#374151">Draws at the screen&#x27;s refresh</text>
+<text x="894" y="761" font-size="14" fill="#374151">rate, whatever the tracker does</text>
+<rect x="575" y="122" width="590" height="136" rx="12" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.25" stroke-dasharray="2 4"/>
+<rect x="602" y="148" width="34" height="34" rx="8" fill="#EEF0FF" stroke="none" stroke-width="1.25"/>
+<g transform="translate(609 155) scale(0.84)" fill="none" stroke="#4F46E5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6"/></g>
+<text x="646" y="163" font-size="16" fill="#111827" font-weight="700">GnmTrtTracker</text>
+<text x="646" y="181" font-size="13" fill="#4F46E5">[Python SDK · gnm_native]</text>
+<text x="604" y="218" font-size="14" fill="#374151">No window needed: runs the same crop, engine and mapper steps on</text>
+<text x="604" y="238" font-size="14" fill="#374151">your own thread, and returns a TrackingFrame per image.</text>
+<path d="M185 177 L250 177" fill="none" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-64748B)"/>
+<text x="210" y="169" font-size="13" fill="#374151" text-anchor="middle">BGR</text>
+<path d="M352 244 L352 381" fill="none" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-64748B)"/>
+<text x="362" y="288" font-size="14" fill="#374151">Newest frame, or waits up to 100 ms</text>
+<path d="M185 433 L250 433" fill="none" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-64748B)"/>
+<text x="210" y="425" font-size="13" fill="#374151" text-anchor="middle">BGR</text>
+<path d="M455 433 L506 433 Q515 433 515 424 L515 395 Q515 386 524 386 L572 386" fill="none" stroke="#1D4ED8" stroke-width="2" marker-end="url(#arrow-1D4ED8)"/>
+<path d="M515 433 L515 483 Q515 492 524 492 L572 492" fill="none" stroke="#1D4ED8" stroke-width="2" marker-end="url(#arrow-1D4ED8)"/>
+<text x="484" y="425" font-size="13" fill="#374151" text-anchor="middle">RGB</text>
+<path d="M804 386 L829 386 Q838 386 838 395 L838 424 Q838 433 847 433 L880 433" fill="none" stroke="#1D4ED8" stroke-width="2" marker-end="url(#arrow-1D4ED8)"/>
+<path d="M804 492 L829 492 Q838 492 838 483 L838 433" fill="none" stroke="#1D4ED8" stroke-width="2"/>
+<text x="859" y="425" font-size="13" fill="#374151" text-anchor="middle">383</text>
+<path d="M1021 485 L1021 571 Q1021 580 1012 580 L361 580 Q352 580 352 589 L352 673" fill="none" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-64748B)"/>
+<rect x="594.106" y="568" width="183.788" height="24" rx="12" fill="#FFFFFF" stroke="#475569" stroke-width="1"/>
+<text x="686" y="584.55" font-size="13" fill="#475569" font-weight="700" text-anchor="middle">TrackingPacket · Qt signal</text>
+<path d="M185 725 L250 725" fill="none" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-64748B)"/>
+<text x="210" y="717" font-size="13" fill="#374151" text-anchor="middle">loads</text>
+<path d="M455 725 L506 725 Q515 725 515 716 L515 691 Q515 682 524 682 L572 682" fill="none" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-64748B)"/>
+<path d="M515 725 L515 773 Q515 782 524 782 L572 782" fill="none" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-64748B)"/>
+<text x="484" y="717" font-size="13" fill="#374151" text-anchor="middle">pose</text>
+<path d="M804 682 L829 682 Q838 682 838 691 L838 716 Q838 725 847 725 L880 725" fill="none" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-64748B)"/>
+<path d="M804 782 L829 782 Q838 782 838 773 L838 725" fill="none" stroke="#64748B" stroke-width="2"/>
+<text x="859" y="717" font-size="13" fill="#374151" text-anchor="middle">mesh</text>
+<path d="M40 852H1160" stroke="#D5DCE6"/>
+<text x="40" y="883" font-size="14" fill="#111827" font-weight="700">Key</text>
+<rect x="84" y="870" width="24" height="16" rx="4" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.25"/>
+<text x="116" y="883" font-size="14" fill="#374151">Runs on the GPU with CUDA</text>
+<rect x="324.56" y="870" width="24" height="16" rx="4" fill="#FFFFFF" stroke="#475569" stroke-width="1.25"/>
+<text x="356.56" y="883" font-size="14" fill="#374151">Other component</text>
+<rect x="493.02" y="870" width="24" height="16" rx="4" fill="#EEF1F5" stroke="#94A3B8" stroke-width="1.25" stroke-dasharray="4 3"/>
+<text x="525.02" y="883" font-size="14" fill="#374151">Outside the app</text>
+<rect x="650.42" y="870" width="24" height="16" rx="4" fill="#F1F5F9" stroke="#475569" stroke-width="1.25" stroke-dasharray="4 3"/>
+<text x="682.42" y="883" font-size="14" fill="#374151">Thread</text>
+<path d="M752.94 878 L776.94 878" fill="none" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-64748B)"/>
+<text x="784.94" y="883" font-size="14" fill="#374151">Data flow</text>
+<text x="1160" y="883" font-size="13" fill="#5B6472" text-anchor="end">Stacked cards: one is active at a time</text>
+</svg>

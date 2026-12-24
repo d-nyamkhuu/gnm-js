@@ -1,203 +1,130 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 650" width="1240" height="650" role="img" aria-label="TensorRT 11.5 Model Conversion &amp; SmoothQuant INT8 Value Stream">
-  <defs>
-    <pattern id="dotgrid" width="22" height="22" patternUnits="userSpaceOnUse">
-      <circle cx="2" cy="2" r="1" fill="#CBD5E1" opacity="0.55"/>
-    </pattern>
-    <linearGradient id="top-accent" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#2563EB"/>
-      <stop offset="55%" stop-color="#4F46E5"/>
-      <stop offset="100%" stop-color="#059669"/>
-    </linearGradient>
-    <linearGradient id="hero-blue" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#2563EB"/>
-      <stop offset="100%" stop-color="#1D4ED8"/>
-    </linearGradient>
-    <linearGradient id="hero-dark" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1E293B"/>
-      <stop offset="100%" stop-color="#0F172A"/>
-    </linearGradient>
-    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748B"/>
-    </marker>
-    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#2563EB"/>
-    </marker>
-    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#059669"/>
-    </marker>
-    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#C2410C"/>
-    </marker>
-  </defs>
-  <rect x="0" y="0" width="1240" height="650" fill="#F8FAFC"/>
-  <rect x="0" y="0" width="1240" height="650" fill="url(#dotgrid)"/>
-  <rect x="1" y="1" width="1238" height="648" rx="12" fill="none" stroke="#E2E8F0" stroke-width="2"/>
-  <rect x="0" y="0" width="1240" height="5" fill="url(#top-accent)"/>
-  <rect x="44" y="24" width="340" height="22" rx="11" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
-  <text x="214.0" y="39" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#2563EB" letter-spacing="0.6">VALUE STREAM &amp; BPMN PIPELINE · TENSORRT 11.5</text>
-  <text x="44" y="72" xml:space="preserve" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="22" font-weight="700"><tspan fill="#0F172A">Four graph transforms shrink TFLite </tspan><tspan fill="#2563EB">1.79 GB → 634 MB</tspan><tspan fill="#0F172A"> and accelerate </tspan><tspan fill="#059669">&gt;135×</tspan></text>
-  <text x="44" y="95" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="13" fill="#64748B">Value Stream &amp; BPMN Quality Gate · Artifact handoffs, per-stage metrics ladder, and rejected INT8 ablations</text>
-  <rect x="44" y="137" width="114" height="78" rx="10" fill="#0F172A" opacity="0.045"/>
-  <rect x="44" y="135.5" width="114" height="78" rx="10" fill="#0F172A" opacity="0.035"/>
-  <rect x="44" y="134" width="114" height="78" rx="10" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.4" stroke-dasharray="5,4"/>
-  <text x="101" y="156" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#64748B">INPUT</text>
-  <text x="101" y="176" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="12" font-weight="700" fill="#0F172A">model.tflite</text>
-  <text x="101" y="196" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" fill="#64748B">1.79 / 1.51 GB</text>
-  <path d="M 158.0 173.0 L 186.0 173.0" fill="none" stroke="#64748B" stroke-width="1.9" stroke-linecap="round" marker-end="url(#arr-slate)"/>
-  <rect x="190" y="121" width="178" height="116" rx="10" fill="#0F172A" opacity="0.045"/>
-  <rect x="190" y="119.5" width="178" height="116" rx="10" fill="#0F172A" opacity="0.035"/>
-  <rect x="190" y="118" width="178" height="116" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4"/>
-  <rect x="200" y="132" width="34" height="34" rx="8" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1"/>
-  <polygon points="217,141 226,146 217,151 208,146" fill="#475569" opacity="0.24" stroke="#475569" stroke-width="1.5"/>
-  <path d="M 208 150.5 L 217 155.5 L 226 150.5" fill="none" stroke="#475569" stroke-width="1.5"/>
-  <path d="M 208 154.5 L 217 159.5 L 226 154.5" fill="none" stroke="#475569" stroke-width="1.5"/>
-  <text x="240" y="144" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="700" fill="#475569">1 · CONVERT</text>
-  <text x="240" y="162" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="700" fill="#0F172A">Export FP32 ONNX</text>
-  <text x="200" y="186" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#334155">Zero-copy mmap + fuse</text>
-  <text x="200" y="201" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#64748B">78 GMR / 64 GLR LayerNorm</text>
-  <rect x="200" y="209" width="75" height="20" rx="10" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1"/>
-  <text x="237.5" y="222.5" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" font-weight="700" fill="#475569">fp32.onnx</text>
-  <path d="M 368.0 173.0 L 392.0 173.0" fill="none" stroke="#64748B" stroke-width="1.8" stroke-linecap="round" marker-end="url(#arr-slate)"/>
-  <rect x="396" y="121" width="178" height="116" rx="10" fill="#0F172A" opacity="0.045"/>
-  <rect x="396" y="119.5" width="178" height="116" rx="10" fill="#0F172A" opacity="0.035"/>
-  <rect x="396" y="118" width="178" height="116" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4"/>
-  <rect x="406" y="132" width="34" height="34" rx="8" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1"/>
-  <line x1="415" y1="144" x2="431" y2="144" stroke="#475569" stroke-width="1.6" stroke-linecap="round"/>
-  <circle cx="420" cy="144" r="2.3" fill="#FFFFFF" stroke="#475569" stroke-width="1.6"/>
-  <line x1="415" y1="149" x2="431" y2="149" stroke="#475569" stroke-width="1.6" stroke-linecap="round"/>
-  <circle cx="427" cy="149" r="2.3" fill="#FFFFFF" stroke="#475569" stroke-width="1.6"/>
-  <line x1="415" y1="154" x2="431" y2="154" stroke="#475569" stroke-width="1.6" stroke-linecap="round"/>
-  <circle cx="422" cy="154" r="2.3" fill="#FFFFFF" stroke="#475569" stroke-width="1.6"/>
-  <text x="446" y="144" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="700" fill="#475569">2 · MIXED FP16</text>
-  <text x="446" y="162" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="700" fill="#0F172A">Cast Backbone FP16</text>
-  <text x="406" y="186" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#334155">ViT + decoder FP16;</text>
-  <text x="406" y="201" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#64748B">protect output heads FP32</text>
-  <rect x="406" y="209" width="88" height="20" rx="10" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1"/>
-  <text x="450.0" y="222.5" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" font-weight="700" fill="#475569">fp16.engine</text>
-  <path d="M 574.0 173.0 L 598.0 173.0" fill="none" stroke="#64748B" stroke-width="1.8" stroke-linecap="round" marker-end="url(#arr-slate)"/>
-  <rect x="602" y="121" width="178" height="116" rx="10" fill="#0F172A" opacity="0.045"/>
-  <rect x="602" y="119.5" width="178" height="116" rx="10" fill="#0F172A" opacity="0.035"/>
-  <rect x="602" y="118" width="178" height="116" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4"/>
-  <rect x="602" y="118" width="178" height="4" rx="2" fill="#4F46E5"/>
-  <rect x="612" y="132" width="34" height="34" rx="8" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1"/>
-  <polygon points="630,140 623,150 629,150 628,158 635,148 629,148" fill="#4F46E5" opacity="0.25" stroke="#4F46E5" stroke-width="1.6" stroke-linejoin="round"/>
-  <text x="652" y="144" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="700" fill="#4F46E5">3 · ATTENTION</text>
-  <text x="652" y="162" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="700" fill="#0F172A">Fuse Opset-23 MHA</text>
-  <text x="612" y="186" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#334155">43/43 GMR · 33/35 GLR</text>
-  <text x="612" y="201" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#64748B">→ native _gemm_mha_v2</text>
-  <rect x="612" y="209" width="82" height="20" rx="10" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1"/>
-  <text x="653.0" y="222.5" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" font-weight="700" fill="#4F46E5">fp16_flash</text>
-  <path d="M 780.0 173.0 L 804.0 173.0" fill="none" stroke="#2563EB" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arr-blue)"/>
-  <rect x="808" y="121" width="178" height="116" rx="10" fill="#0F172A" opacity="0.045"/>
-  <rect x="808" y="119.5" width="178" height="116" rx="10" fill="#0F172A" opacity="0.035"/>
-  <rect x="808" y="118" width="178" height="116" rx="10" fill="#FFFFFF" stroke="#2563EB" stroke-width="2.0"/>
-  <rect x="808" y="118" width="178" height="4" rx="2" fill="#2563EB"/>
-  <rect x="818" y="132" width="34" height="34" rx="8" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
-  <rect x="828" y="142" width="14" height="14" rx="2.5" fill="#2563EB" opacity="0.18" stroke="#2563EB" stroke-width="1.8"/>
-  <rect x="832" y="146" width="6" height="6" rx="1" fill="#2563EB"/>
-  <line x1="831" y1="139" x2="831" y2="142" stroke="#2563EB" stroke-width="1.5"/>
-  <line x1="831" y1="156" x2="831" y2="159" stroke="#2563EB" stroke-width="1.5"/>
-  <line x1="825" y1="145" x2="828" y2="145" stroke="#2563EB" stroke-width="1.5"/>
-  <line x1="842" y1="145" x2="845" y2="145" stroke="#2563EB" stroke-width="1.5"/>
-  <line x1="835" y1="139" x2="835" y2="142" stroke="#2563EB" stroke-width="1.5"/>
-  <line x1="835" y1="156" x2="835" y2="159" stroke="#2563EB" stroke-width="1.5"/>
-  <line x1="825" y1="149" x2="828" y2="149" stroke="#2563EB" stroke-width="1.5"/>
-  <line x1="842" y1="149" x2="845" y2="149" stroke="#2563EB" stroke-width="1.5"/>
-  <line x1="839" y1="139" x2="839" y2="142" stroke="#2563EB" stroke-width="1.5"/>
-  <line x1="839" y1="156" x2="839" y2="159" stroke="#2563EB" stroke-width="1.5"/>
-  <line x1="825" y1="153" x2="828" y2="153" stroke="#2563EB" stroke-width="1.5"/>
-  <line x1="842" y1="153" x2="845" y2="153" stroke="#2563EB" stroke-width="1.5"/>
-  <text x="858" y="144" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="700" fill="#2563EB">4 · QUANTIZE</text>
-  <text x="858" y="162" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12" font-weight="700" fill="#0F172A">SmoothQuant INT8</text>
-  <text x="818" y="186" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#334155">GPU 96-fr calib · α=0.5 LN</text>
-  <text x="818" y="201" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#64748B">out_qdq · skip fc2+o_proj</text>
-  <rect x="818" y="209" width="101" height="20" rx="10" fill="#2563EB" stroke="#2563EB" stroke-width="1"/>
-  <text x="868.5" y="222.5" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" font-weight="700" fill="#FFFFFF">sq_int8_flash</text>
-  <path d="M 986.0 173.0 L 1024.0 173.0" fill="none" stroke="#2563EB" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arr-blue)"/>
-  <polygon points="1066,137 1104,173 1066,209 1028,173" fill="#FFFFFF" stroke="#2563EB" stroke-width="2.2"/>
-  <text x="1066" y="170" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#0F172A">Quality</text>
-  <text x="1066" y="184" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#0F172A">Gate?</text>
-  <path d="M 1104.0 173.0 L 1130.0 173.0" fill="none" stroke="#059669" stroke-width="2.2" stroke-linecap="round" marker-end="url(#arr-green)"/>
-  <text x="1116" y="164" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="9.5" font-weight="700" fill="#059669">PASS</text>
-  <rect x="1134" y="135" width="66" height="82" rx="10" fill="#0F172A" opacity="0.045"/>
-  <rect x="1134" y="133.5" width="66" height="82" rx="10" fill="#0F172A" opacity="0.035"/>
-  <rect x="1134" y="132" width="66" height="82" rx="10" fill="#059669" stroke="#047857" stroke-width="1.4"/>
-  <text x="1167" y="159" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">SHIP</text>
-  <text x="1167" y="179" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#D1FAE5">60.7 FPS</text>
-  <text x="1167" y="196" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" fill="#A7F3D0">22.0 GLR</text>
-  <rect x="44" y="263" width="944" height="146" rx="10" fill="#0F172A" opacity="0.045"/>
-  <rect x="44" y="261.5" width="944" height="146" rx="10" fill="#0F172A" opacity="0.035"/>
-  <rect x="44" y="260" width="944" height="146" rx="10" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.4"/>
-  <text x="60" y="283" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#64748B" letter-spacing="0.6">VALUE STREAM METRICS LADDER (ALIGNED PER STAGE)</text>
-  <line x1="60" y1="293" x2="972" y2="293" stroke="#E2E8F0" stroke-width="1"/>
-  <rect x="804" y="297" width="174" height="102" rx="6" fill="#EFF6FF"/>
-  <line x1="392" y1="297" x2="392" y2="399" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="3,3"/>
-  <line x1="598" y1="297" x2="598" y2="399" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="3,3"/>
-  <line x1="804" y1="297" x2="804" y2="399" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="3,3"/>
-  <text x="60" y="318" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="700" fill="#334155">Size (GMR / GLR)</text>
-  <text x="196" y="318" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="400" fill="#334155">1,786 / 1,514 MB</text>
-  <text x="402" y="318" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="400" fill="#334155">897 / 759 MB</text>
-  <text x="608" y="318" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="400" fill="#334155">896 / 760 MB</text>
-  <text x="814" y="318" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="700" fill="#1D4ED8">634 / 540 MB (-29%)</text>
-  <line x1="60" y1="327" x2="972" y2="327" stroke="#F1F5F9" stroke-width="1"/>
-  <text x="60" y="343" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="700" fill="#334155">gmr_head Latency</text>
-  <text x="196" y="343" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="400" fill="#334155">2.3–5.4 s (CPU)</text>
-  <text x="402" y="343" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="400" fill="#334155">26.2 ms (38.1 FPS)</text>
-  <text x="608" y="343" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="400" fill="#334155">19.5 ms (-26%)</text>
-  <text x="814" y="343" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="700" fill="#1D4ED8">16.5 ms (60.7 FPS)</text>
-  <line x1="60" y1="352" x2="972" y2="352" stroke="#F1F5F9" stroke-width="1"/>
-  <text x="60" y="368" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="700" fill="#334155">glr_head_large</text>
-  <text x="196" y="368" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="400" fill="#334155">9.7–11.3 s (CPU)</text>
-  <text x="402" y="368" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="400" fill="#334155">99.5 ms (10.0 FPS)</text>
-  <text x="608" y="368" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="400" fill="#334155">59.0 ms (-41%)</text>
-  <text x="814" y="368" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="700" fill="#1D4ED8">45.5 ms (22.0 FPS)</text>
-  <line x1="60" y1="377" x2="972" y2="377" stroke="#F1F5F9" stroke-width="1"/>
-  <text x="60" y="393" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="700" fill="#334155">Accuracy vs FP32</text>
-  <text x="196" y="393" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="400" fill="#334155">Ref (9e-5 ONNX)</text>
-  <text x="402" y="393" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="400" fill="#334155">cos 1.000 · 0.40 px</text>
-  <text x="608" y="393" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="400" fill="#334155">cos 1.000 · 0.40 px</text>
-  <text x="814" y="393" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11.5" font-weight="700" fill="#059669">0.004 OXR · 0.47 px</text>
-  <path d="M 1066.0 209.0 L 1066.0 494.0 Q 1066.0 502.0 1058.0 502.0 L 992.0 502.0" fill="none" stroke="#C2410C" stroke-width="2.0" stroke-linecap="round" stroke-dasharray="5,4" marker-end="url(#arr-amber)"/>
-  <rect x="1041.0" y="228" width="50" height="20" rx="10" fill="#FFFFFF" stroke="#FED7AA" stroke-width="1"/>
-  <text x="1066.0" y="241.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#C2410C">REJECT</text>
-  <rect x="44" y="434" width="944" height="146" rx="12" fill="#FFF7ED" fill-opacity="0.55" stroke="#FED7AA" stroke-width="1.5" stroke-dasharray="6,4"/>
-  <rect x="58" y="424" width="425" height="20" rx="10" fill="#FFFFFF" stroke="#FED7AA" stroke-width="1"/>
-  <text x="270.5" y="437.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#C2410C" letter-spacing="0.5">REJECTED AT QUALITY GATE  ·  INT8 ABLATION FINDINGS (GMR_HEAD)</text>
-  <rect x="62" y="461" width="290" height="106" rx="10" fill="#0F172A" opacity="0.045"/>
-  <rect x="62" y="459.5" width="290" height="106" rx="10" fill="#0F172A" opacity="0.035"/>
-  <rect x="62" y="458" width="290" height="106" rx="10" fill="#FFFFFF" stroke="#FED7AA" stroke-width="1.4"/>
-  <text x="76" y="481" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#9A3412">1. Naive MinMax INT8</text>
-  <text x="76" y="499" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#64748B">240/240 FCs · 18.2 ms</text>
-  <rect x="76" y="509" width="119" height="20" rx="10" fill="#C2410C" stroke="#C2410C" stroke-width="1"/>
-  <text x="135.5" y="522.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">58–69% expr error</text>
-  <text x="76" y="551" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" fill="#334155">80×–115× channel outliers</text>
-  <rect x="370" y="461" width="290" height="106" rx="10" fill="#0F172A" opacity="0.045"/>
-  <rect x="370" y="459.5" width="290" height="106" rx="10" fill="#0F172A" opacity="0.035"/>
-  <rect x="370" y="458" width="290" height="106" rx="10" fill="#FFFFFF" stroke="#FED7AA" stroke-width="1.4"/>
-  <text x="384" y="481" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#9A3412">2. SmoothQuant No out_qdq</text>
-  <text x="384" y="499" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#64748B">Input Q/DQ only · 459 MB</text>
-  <rect x="384" y="509" width="119" height="20" rx="10" fill="#C2410C" stroke="#C2410C" stroke-width="1"/>
-  <text x="443.5" y="522.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">28.5 ms (slower!)</text>
-  <text x="384" y="551" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" fill="#334155">9× TRT software dequant fallback</text>
-  <rect x="678" y="461" width="290" height="106" rx="10" fill="#0F172A" opacity="0.045"/>
-  <rect x="678" y="459.5" width="290" height="106" rx="10" fill="#0F172A" opacity="0.035"/>
-  <rect x="678" y="458" width="290" height="106" rx="10" fill="#FFFFFF" stroke="#FED7AA" stroke-width="1.4"/>
-  <text x="692" y="481" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#9A3412">3. Skip fc2 Only (o_proj INT8)</text>
-  <text x="692" y="499" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#64748B">206/240 FCs · 15.1 ms</text>
-  <rect x="692" y="509" width="156" height="20" rx="10" fill="#C2410C" stroke="#C2410C" stroke-width="1"/>
-  <text x="770.0" y="522.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">36–47% expr · 16.9% rot</text>
-  <text x="692" y="551" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" fill="#334155">43 o_proj layers need FP16</text>
-  <line x1="44" y1="604" x2="1196" y2="604" stroke="#E2E8F0" stroke-width="1"/>
-  <text x="44.0" y="628" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#64748B" letter-spacing="0.5">LEGEND</text>
-  <rect x="106.0" y="618" width="14" height="12" rx="3" fill="#F1F5F9" stroke="#475569" stroke-width="1.5"/>
-  <text x="126.0" y="628" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#334155">Graph Transform</text>
-  <rect x="238.0" y="618" width="14" height="12" rx="3" fill="#2563EB"/>
-  <text x="258.0" y="628" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#334155">Winning SmoothQuant INT8</text>
-  <polygon points="431.0,617 438.0,624 431.0,631 424.0,624" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.6"/>
-  <text x="444.0" y="628" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#334155">BPMN Quality Gate</text>
-  <rect x="568.0" y="618" width="14" height="12" rx="3" fill="#059669"/>
-  <text x="588.0" y="628" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#334155">Shipped Engine</text>
-  <rect x="694.0" y="618" width="14" height="12" rx="3" fill="#FFF7ED" stroke="#C2410C" stroke-width="1.5"/>
-  <text x="714.0" y="628" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#334155">Rejected Ablation</text>
-  <text x="1196" y="628" text-anchor="end" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" fill="#94A3B8">Measured on RTX 3050 Laptop 4 GB</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 822" width="1280" height="822" role="img" aria-labelledby="title desc" font-family="'Segoe UI', Arial, Helvetica, sans-serif">
+<title id="title">Four steps shrink both models 2.8× and run them 1.6–2.2× faster than plain FP16</title>
+<desc id="desc">Convert to ONNX, cast to FP16, fuse attention, quantize to INT8, then check accuracy and speed. Recipes that fail the check are listed with the reason.</desc>
+<defs><marker id="arrow-64748B" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto" overflow="visible"><path d="M-2 0L9 5L-2 10z" fill="#64748B"/></marker><marker id="arrow-1D4ED8" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto" overflow="visible"><path d="M-2 0L9 5L-2 10z" fill="#1D4ED8"/></marker><marker id="arrow-4F46E5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto" overflow="visible"><path d="M-2 0L9 5L-2 10z" fill="#4F46E5"/></marker><marker id="arrow-047857" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto" overflow="visible"><path d="M-2 0L9 5L-2 10z" fill="#047857"/></marker><marker id="arrow-C2410C" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto" overflow="visible"><path d="M-2 0L9 5L-2 10z" fill="#C2410C"/></marker><filter id="shadow" x="-5%" y="-10%" width="110%" height="130%"><feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#0F172A" flood-opacity="0.10"/></filter></defs>
+<rect x="0.5" y="0.5" width="1279" height="821" rx="10" fill="#F8FAFC" stroke="#D5DCE6"/>
+<text x="40" y="50" font-size="26" font-weight="700" xml:space="preserve"><tspan fill="#111827">Four steps shrink both models </tspan><tspan fill="#1D4ED8">2.8×</tspan><tspan fill="#111827"> and run them </tspan><tspan fill="#1D4ED8">1.6–2.2× faster</tspan><tspan fill="#111827"> than plain FP16</tspan></text>
+<text x="40" y="78" font-size="15" fill="#5B6472">From Google&#x27;s TFLite files to TensorRT 11.5 engines, with the same measurements after every step</text>
+<rect x="40" y="118" width="150" height="142" rx="8" fill="#EEF1F5" stroke="#94A3B8" stroke-width="1.25" stroke-dasharray="5 4"/>
+<text x="54" y="145" font-size="16" fill="#111827" font-weight="700">TFLite</text>
+<text x="54" y="163" font-size="13" fill="#5B6472">[FP32 originals]</text>
+<text x="54" y="190" font-size="14" fill="#374151">gmr_head</text>
+<text x="54" y="208" font-size="14" fill="#111827" font-weight="700">1,786 MB</text>
+<text x="54" y="226" font-size="14" fill="#374151">glr_head_large</text>
+<text x="54" y="244" font-size="14" fill="#111827" font-weight="700">1,514 MB</text>
+<path d="M190 189 L218 189" fill="none" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-64748B)"/>
+<rect x="218" y="118" width="168" height="142" rx="8" fill="#FFFFFF" stroke="#D5DCE6" stroke-width="1.25" filter="url(#shadow)"/>
+<text x="232" y="145" font-size="16" fill="#111827" font-weight="700">1. Convert</text>
+<text x="232" y="163" font-size="13" fill="#5B6472">[ONNX · FP32]</text>
+<text x="232" y="187" font-size="14" fill="#374151">Fuses LayerNorm</text>
+<text x="232" y="206" font-size="14" fill="#374151">layers (78 / 64)</text>
+<rect x="261.062" y="228" width="81.875" height="24" rx="12" fill="#FFFFFF" stroke="#475569" stroke-width="1"/>
+<text x="302" y="244.375" font-size="12.5" fill="#475569" font-family="Consolas, Menlo, 'DejaVu Sans Mono', monospace" text-anchor="middle">fp32.onnx</text>
+<rect x="414" y="118" width="168" height="142" rx="8" fill="#FFFFFF" stroke="#D5DCE6" stroke-width="1.25" filter="url(#shadow)"/>
+<text x="428" y="145" font-size="16" fill="#111827" font-weight="700">2. Cast</text>
+<text x="428" y="163" font-size="13" fill="#5B6472">[TensorRT · FP16]</text>
+<text x="428" y="187" font-size="14" fill="#374151">Output layers stay</text>
+<text x="428" y="206" font-size="14" fill="#374151">in FP32</text>
+<rect x="450.188" y="228" width="95.625" height="24" rx="12" fill="#FFFFFF" stroke="#475569" stroke-width="1"/>
+<text x="498" y="244.375" font-size="12.5" fill="#475569" font-family="Consolas, Menlo, 'DejaVu Sans Mono', monospace" text-anchor="middle">fp16.engine</text>
+<path d="M386 189 L414 189" fill="none" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-64748B)"/>
+<rect x="610" y="118" width="168" height="142" rx="8" fill="#FFFFFF" stroke="#D5DCE6" stroke-width="1.25" filter="url(#shadow)"/>
+<text x="624" y="145" font-size="16" fill="#111827" font-weight="700">3. Fuse</text>
+<text x="624" y="163" font-size="13" fill="#5B6472">[FlashAttention]</text>
+<text x="624" y="187" font-size="14" fill="#374151">43 of 43 / 33 of 35</text>
+<text x="624" y="206" font-size="14" fill="#374151">attention blocks</text>
+<rect x="625.562" y="228" width="136.875" height="24" rx="12" fill="#FFFFFF" stroke="#475569" stroke-width="1"/>
+<text x="694" y="244.375" font-size="12.5" fill="#475569" font-family="Consolas, Menlo, 'DejaVu Sans Mono', monospace" text-anchor="middle">fp16_flash.engine</text>
+<path d="M582 189 L610 189" fill="none" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-64748B)"/>
+<rect x="806" y="118" width="168" height="142" rx="8" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.25" filter="url(#shadow)"/>
+<text x="820" y="145" font-size="16" fill="#111827" font-weight="700">4. Quantize</text>
+<text x="820" y="163" font-size="13" fill="#1D4ED8">[SmoothQuant INT8]</text>
+<text x="820" y="187" font-size="14" fill="#374151">Tuned on 96 inputs</text>
+<text x="820" y="206" font-size="14" fill="#374151">from the sample clip</text>
+<rect x="811.25" y="228" width="157.5" height="24" rx="12" fill="#1D4ED8" stroke="#1D4ED8" stroke-width="1"/>
+<text x="890" y="244.375" font-size="12.5" fill="#FFFFFF" font-family="Consolas, Menlo, 'DejaVu Sans Mono', monospace" text-anchor="middle">sq_int8_flash.engine</text>
+<path d="M778 189 L806 189" fill="none" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-64748B)"/>
+<path d="M974 189 L1002 189" fill="none" stroke="#1D4ED8" stroke-width="2" marker-end="url(#arrow-1D4ED8)"/>
+<path d="M1040 151.0l38 38-38 38-38-38z" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="2"/>
+<text x="1040" y="194" font-size="14" fill="#111827" font-weight="700" text-anchor="middle">Check</text>
+<text x="1040" y="126" font-size="14" fill="#374151" text-anchor="middle">Accurate</text>
+<text x="1040" y="143" font-size="14" fill="#374151" text-anchor="middle">and faster?</text>
+<path d="M1078 189 L1120 189" fill="none" stroke="#047857" stroke-width="2" marker-end="url(#arrow-047857)"/>
+<text x="1097" y="180" font-size="14" fill="#047857" font-weight="700" text-anchor="middle">Yes</text>
+<rect x="1120" y="145" width="120" height="88" rx="8" fill="#047857" stroke="#047857" stroke-width="1.25"/>
+<text x="1180" y="173" font-size="17" fill="#FFFFFF" font-weight="700" text-anchor="middle">Ship</text>
+<text x="1180" y="195" font-size="14" fill="#FFFFFF" text-anchor="middle">60.7 FPS gmr</text>
+<text x="1180" y="214" font-size="14" fill="#FFFFFF" text-anchor="middle">22.0 FPS glr</text>
+<rect x="40" y="290" width="934" height="252" rx="8" fill="#FFFFFF" stroke="#D5DCE6" stroke-width="1.25" filter="url(#shadow)"/>
+<rect x="806" y="291" width="167" height="250" rx="8" fill="#EFF4FF" stroke="none" stroke-width="1.25"/>
+<text x="54" y="316" font-size="15" fill="#111827" font-weight="700">gmr_head</text>
+<text x="54" y="344" font-size="14" fill="#374151">Size</text>
+<text x="302" y="344" font-size="15" fill="#111827" text-anchor="middle">1,784 MB</text>
+<text x="498" y="344" font-size="15" fill="#111827" text-anchor="middle">897 MB</text>
+<text x="694" y="344" font-size="15" fill="#111827" text-anchor="middle">896 MB</text>
+<text x="890" y="344" font-size="15" fill="#1D4ED8" font-weight="700" text-anchor="middle">634 MB</text>
+<text x="54" y="372" font-size="14" fill="#374151">Latency</text>
+<text x="302" y="372" font-size="15" fill="#5B6472" text-anchor="middle">not run</text>
+<text x="498" y="372" font-size="15" fill="#111827" text-anchor="middle">26.2 ms</text>
+<text x="694" y="372" font-size="15" fill="#111827" text-anchor="middle">19.5 ms</text>
+<text x="890" y="372" font-size="15" fill="#1D4ED8" font-weight="700" text-anchor="middle">16.5 ms</text>
+<text x="54" y="400" font-size="14" fill="#374151">Avatar error</text>
+<text x="302" y="400" font-size="15" fill="#5B6472" text-anchor="middle">not run</text>
+<text x="498" y="400" font-size="15" fill="#111827" text-anchor="middle">0.0004</text>
+<text x="694" y="400" font-size="15" fill="#111827" text-anchor="middle">0.0003</text>
+<text x="890" y="400" font-size="15" fill="#1D4ED8" font-weight="700" text-anchor="middle">0.0058</text>
+<path d="M54 419H960" stroke="#D5DCE6"/>
+<text x="54" y="442" font-size="15" fill="#111827" font-weight="700">glr_head_large</text>
+<text x="54" y="470" font-size="14" fill="#374151">Size</text>
+<text x="302" y="470" font-size="15" fill="#111827" text-anchor="middle">1,514 MB</text>
+<text x="498" y="470" font-size="15" fill="#111827" text-anchor="middle">759 MB</text>
+<text x="694" y="470" font-size="15" fill="#111827" text-anchor="middle">760 MB</text>
+<text x="890" y="470" font-size="15" fill="#1D4ED8" font-weight="700" text-anchor="middle">540 MB</text>
+<text x="54" y="498" font-size="14" fill="#374151">Latency</text>
+<text x="302" y="498" font-size="15" fill="#5B6472" text-anchor="middle">not run</text>
+<text x="498" y="498" font-size="15" fill="#111827" text-anchor="middle">99.5 ms</text>
+<text x="694" y="498" font-size="15" fill="#111827" text-anchor="middle">59.0 ms</text>
+<text x="890" y="498" font-size="15" fill="#1D4ED8" font-weight="700" text-anchor="middle">45.5 ms</text>
+<text x="54" y="526" font-size="14" fill="#374151">Landmark error</text>
+<text x="302" y="526" font-size="15" fill="#111827" text-anchor="middle">0.0002 px</text>
+<text x="498" y="526" font-size="15" fill="#111827" text-anchor="middle">0.41 px</text>
+<text x="694" y="526" font-size="15" fill="#111827" text-anchor="middle">0.42 px</text>
+<text x="890" y="526" font-size="15" fill="#1D4ED8" font-weight="700" text-anchor="middle">0.53 px</text>
+<text x="1062" y="466" font-size="14" fill="#374151">Errors are averages against</text>
+<text x="1062" y="485" font-size="14" fill="#374151">the original model on 14</text>
+<text x="1062" y="504" font-size="14" fill="#374151">held-out images. Avatar</text>
+<text x="1062" y="523" font-size="14" fill="#374151">channels run from 0 to 1.</text>
+<rect x="40" y="602" width="1200" height="134" rx="12" fill="#FFF4ED" stroke="#C2410C" stroke-width="1.25" stroke-dasharray="6 5"/>
+<rect x="54" y="588" width="746.96" height="28" rx="14" fill="#FFFFFF" stroke="#C2410C" stroke-width="1.25"/>
+<text x="66" y="607" font-size="14" fill="#C2410C" font-weight="700">INT8 recipes that failed on gmr_head (early test on two photos; the chosen one had 7–12% expression error)</text>
+<path d="M1040 227 L1040 602" fill="none" stroke="#C2410C" stroke-width="2" marker-end="url(#arrow-C2410C)" stroke-dasharray="7 5"/>
+<rect x="1020.9" y="282" width="38.2" height="24" rx="12" fill="#FFFFFF" stroke="#C2410C" stroke-width="1"/>
+<text x="1040" y="298.55" font-size="13" fill="#C2410C" font-weight="700" text-anchor="middle">No</text>
+<rect x="60" y="630" width="376" height="90" rx="8" fill="#FFFFFF" stroke="#C2410C" stroke-width="1.25" filter="url(#shadow)"/>
+<text x="76" y="655" font-size="16" fill="#111827" font-weight="700">Without SmoothQuant</text>
+<text x="76" y="678" font-size="14" fill="#C2410C" font-weight="700">18.2 ms · 58–69% expression error</text>
+<text x="76" y="701" font-size="14" fill="#374151">A few outlier channels ruin the scale</text>
+<rect x="452" y="630" width="376" height="90" rx="8" fill="#FFFFFF" stroke="#C2410C" stroke-width="1.25" filter="url(#shadow)"/>
+<text x="468" y="655" font-size="16" fill="#111827" font-weight="700">Without output Q/DQ nodes</text>
+<text x="468" y="678" font-size="14" fill="#C2410C" font-weight="700">28.5 ms · 15–20% expression error</text>
+<text x="468" y="701" font-size="14" fill="#374151">TensorRT falls back to slow software code</text>
+<rect x="844" y="630" width="376" height="90" rx="8" fill="#FFFFFF" stroke="#C2410C" stroke-width="1.25" filter="url(#shadow)"/>
+<text x="860" y="655" font-size="16" fill="#111827" font-weight="700">Attention projection in INT8</text>
+<text x="860" y="678" font-size="14" fill="#C2410C" font-weight="700">15.1 ms · 36–47% expression error</text>
+<text x="860" y="701" font-size="14" fill="#374151">Quick, but head rotation is 17% off</text>
+<path d="M40 768H1240" stroke="#D5DCE6"/>
+<text x="40" y="799" font-size="14" fill="#111827" font-weight="700">Key</text>
+<rect x="84" y="786" width="24" height="16" rx="4" fill="#FFFFFF" stroke="#475569" stroke-width="1.25"/>
+<text x="116" y="799" font-size="14" fill="#374151">Step</text>
+<rect x="170.98" y="786" width="24" height="16" rx="4" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.25"/>
+<text x="202.98" y="799" font-size="14" fill="#374151">Chosen recipe</text>
+<path d="M331.56 784l10 10-10 10-10-10z" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="2"/>
+<text x="351.56" y="799" font-size="14" fill="#374151">Check</text>
+<rect x="417.32" y="786" width="24" height="16" rx="4" fill="#047857" stroke="#047857" stroke-width="1.25"/>
+<text x="449.32" y="799" font-size="14" fill="#374151">Shipped</text>
+<rect x="526.98" y="786" width="24" height="16" rx="4" fill="#FFFFFF" stroke="#C2410C" stroke-width="1.25"/>
+<text x="558.98" y="799" font-size="14" fill="#374151">Rejected</text>
+<path d="M640.42 794 L664.42 794" fill="none" stroke="#64748B" stroke-width="2" marker-end="url(#arrow-64748B)"/>
+<text x="672.42" y="799" font-size="14" fill="#374151">Model file</text>
+<text x="1240" y="799" font-size="13" fill="#5B6472" text-anchor="end">Measured on RTX 3050 Laptop, 4 GB</text>
 </svg>
