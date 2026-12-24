@@ -10,47 +10,23 @@ This document explains how the zero-backend browser studio (`src/`) achieves rea
 
 Users can switch with one tap between two complementary client-side engines driving the exact same 68-channel OpenXR rig:
 
-```
-                      Phone Camera / Demo Video / Photo
-                                      │
-          ┌───────────────────────────┴───────────────────────────┐
-          ▼  MODE A: GNM HQ (68 OpenXR + Tongue)                  ▼  MODE B: Turbo 60 (Sustained 30–60 FPS)
-  Adaptive 448×448 ROI crop (GPU canvas)                  Self-hosted MediaPipe Face Landmarker
-          │  copyExternalImageToTexture (0 CPU readback)          │  256×256 CNN (~0.15 GFLOPs, 3.6 MB)
-          ▼                                                       │  WASM SIMD XNNPACK (~8.1 ms on iPhone 16 Pro)
-  Pure WGSL FP16 Engine (glr_head_small, 9.24 GFLOPs)             ▼
-  • 130 custom WGSL dispatches in ONE GPU compute pass    478 Landmarks + 52 ARKit Blendshapes + 4×4 3D Pose
-  • Zero WASM / Zero ONNX Runtime on WebGPU f16 devices           │  Exact 52→68 OpenXR mapping + binocular gaze
-  • Flash-Conv fused stem (op[1]+op[2], -19.3 MB VRAM)            │  One-Euro deadband filter (0.0025 rad)
-  • Outputs 729 landmarks (663 face + 66 tongue) + σ              │
-          ▼                                                       │
-  3D GNM Gauss-Newton Fitter (876 KB GNM-729 basis)               │
-  • 6-DoF rigid head pose + One-Euro stabilization                │
-  • Online 48-dim face identity calibration                       │
-  • 4-region block-diagonal PCA expression solve (152 dims)       │
-  • Bilateral 2-DoF iris gaze + 6-frame baseline                  │
-          ▼                                                       │
-  Pure-TS OpenXR MLP (2.6 MB TFLite, ~0.35 ms)                    │
-  • 383 PCA coeffs → 68 OpenXR channels (incl. 5 tongue)          │
-  • EyeLook + Tongue + SelectiveSmoothing + Wink filters          │
-          └───────────────────────────┬───────────────────────────┘
-                                      ▼
-               Unified Three.js WebGPURenderer (Zero WebGL on iOS)
-               • Shares a single Metal GPUDevice with Pure WGSL inference
-               • 60 Hz in Turbo 60 · 30 Hz in GNM HQ · Automatic WebGL2 fallback
-```
+![GNM-JS Browser Dual-Mode WebGPU Architecture](images/web_architecture.png)
 
 ### How Each Mode Works
 1. **GNM HQ (`glr_head_small`, 9.24 GFLOPs):** Runs a hybrid ConvNet stem + 9-layer Vision Transformer (`16.6 MB` FP16 weights) in a single static Pure WGSL compute pass on WebGPU `shader-f16` devices. A vectorized TypeScript Gauss-Newton fitter (`src/gnm/gnmFitter.ts`) solves head pose, 48-dim identity, 152-dim regional PCA expressions (99.74% variance), and bilateral eye gaze against our 876 KB sliced GNM-729 basis (`public/data/gnm_v4_landmarks.bin`), and a pure-TS MLP (`src/inference/openxrMapper.ts`) maps the 383-dim PCA vector into all 68 OpenXR channels (including 5 tongue channels).
 2. **MediaPipe Turbo 60 (0.15 GFLOPs):** Runs a self-hosted `face_landmarker.task` via WASM SIMD XNNPACK (zero CDN calls, fully COEP-safe) in **~8.1 ms/frame**, leaving the Apple Metal GPU cool and dedicated to 60 Hz Three.js `WebGPURenderer` animation.
 
+### From Tracking Outputs to 3D Avatar Mesh
+
+![How Canonical Tracking Outputs Map to Direct 383-PCA GNM Head vs 68-Channel OpenXR Avatars](images/rig_mapping_pipeline.png)
+
 ---
 
 ## iPhone 16 Pro Benchmarks & Thermal Clamp Analysis
 
-All measurements were recorded on a real **iPhone 16 Pro (Apple A18 Pro, iOS 18.7, Safari 27.2)** using hardware WebGPU `timestamp-query` profiling across 35–60 second continuous soak runs.
+All measurements were recorded on a real **iPhone 16 Pro (Apple A18 Pro, iOS 18.7, Safari 27.2)** using hardware WebGPU `timestamp-query` profiling across 35–60 second sustained runs.
 
-![Pure WGSL cuts cold latency 12x, but only Turbo 60 avoids iOS thermal throttling](images/iphone16pro_benchmarks.png)
+![GNM HQ slows 4x once iOS throttles, while Turbo 60 holds at 8 ms per frame on iPhone 16 Pro](images/iphone16pro_benchmarks.png)
 
 | Stage | Key Optimization | Cold Peak (0–20s) | Sustained (20–60s) | Outcome |
 | --- | --- | ---: | ---: | --- |

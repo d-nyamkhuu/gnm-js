@@ -181,7 +181,7 @@ native\.venv\Scripts\python.exe native\examples\headless_tracking.py
 
 | Script | Purpose | Example |
 | --- | --- | --- |
-| `native/scripts/benchmark_gmr.py` | Measure load time, VRAM, warm FPS, 20 s soak FPS, and accuracy vs. `tflite_ref.npz` | `native\.venv\Scripts\python.exe native\scripts\benchmark_gmr.py --engines fp16 fp16_flash sq_int8_flash` |
+| `native/scripts/benchmark_gmr.py` | Measure load time, VRAM, warm FPS, 20 s sustained FPS, and accuracy vs. `tflite_ref.npz` | `native\.venv\Scripts\python.exe native\scripts\benchmark_gmr.py --engines fp16 fp16_flash sq_int8_flash` |
 | `native/scripts/verify_pipeline.py` | Verify NumPy OpenXR mapper vs. `ai_edge_litert` and save headless OpenGL renders | `native\.venv\Scripts\python.exe native\scripts\verify_pipeline.py --out-dir /tmp/gnm_verify` |
 
 ---

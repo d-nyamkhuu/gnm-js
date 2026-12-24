@@ -8,42 +8,20 @@ This document explains **how and why** the native desktop app (`native/`) achiev
 
 ## System Architecture
 
-```
-            Webcam (Async MJPG Reader) / Video / Photo
-                              │
-                              ▼
-         FaceRoiTracker (YuNet ONNX + Haar Fallback)
-         • 252×252 replicate pad (gmr_head)
-         • 448×448 constant pad  (glr_head_large)
-         • Deadband hysteresis (zero micro-jitter)
-                              │
-              ┌───────────────┴───────────────┐
-              ▼                               ▼
-   GmrTrtEngine (TensorRT 11.5)    GlrTrtEngine (TensorRT 11.5)
-   • gmr_head_sq_int8_flash        • glr_head_large_sq_int8_flash
-   • 16.48 ms (60.7 FPS)           • 45.47 ms (22.0 FPS)
-   • Direct 383-PCA + 253-ID       • 729 2D landmarks + variances
-   • 6-frame neutral eye gaze      • Vectorized GNM 3D Fitter (~4.9 ms)
-              │                               │
-              └───────────────┬───────────────┘
-                              │
-              ┌───────────────┴───────────────┐
-              ▼ (Direct 383-PCA + 253-ID)     ▼ (68 OpenXR Blendshapes)
-   GnmHeadMeshDriver               OpenXRExpressionMapper (NumPy MLP, ~0.24 ms)
-   • Google v4_0/gnm_head.npz      • OpenXRSignalPostprocessor (EyeLook/Tongue/Wink)
-   • 17,821 verts + 4-joint LBS    • OpenXRAvatarDriver (Bloop/Ribbit/Mochi/Zorp/.glb)
-   • Exact screen-space mirror                │
-              └───────────────┬───────────────┘
-                              ▼
-         ModernGLAvatarRenderer (OpenGL 3.3 Core · 4× MSAA)
-         • 3-point PBR studio lighting + ACES tone mapping
-         • 60–90 Hz smooth interpolation decoupled from tracker
-```
+![GNM-Native TensorRT 11.5 System Architecture](images/native_architecture.png)
 
 ### Threading & Camera Capture Design
 - **Strict CUDA thread affinity:** All TensorRT deserialization, `cudaMalloc`, `execute_async_v3`, hot-swapping, and teardown execute exclusively on the dedicated `TrackerWorker` `QThread` (`native/app/tracker_worker.py`).
 - **Async `MJPG` webcam capture:** Live webcams negotiate `MJPG` fourcc before resolution/FPS and read frames on a background `_AsyncCameraReader` thread so DirectShow blocking waits overlap with TensorRT execution instead of idling the GPU.
 - **Decoupled 60–90 Hz rendering:** The `QOpenGLWidget` viewport interpolates poses and morph weights independently of tracker FPS so avatars stay smooth even if a webcam drops to 20–30 FPS in dim room light.
+
+---
+
+## Internal Neural Architecture (`gmr_head` vs. `glr_head_large`)
+
+Both full-size models share a **24-layer ViT-Large encoder** (`14×14` patch embedder, `D = 1024`, `16` attention heads × `64`) and differ in spatial token resolution (`326` vs. `1,026` tokens) and query decoder design:
+
+![Internal ViT-Large and Cross-Attention Decoder Architecture of gmr_head and glr_head_large](images/gnm_model_architectures.svg)
 
 ---
 
@@ -55,7 +33,7 @@ All isolated GPU numbers were measured warm (`100` runs after `20` warmup, inclu
 
 ### `gmr_head` (252×252 · Direct 3D Pose, Identity & 383-PCA Expression)
 
-| Stage | Latency | Warm FPS | Soak FPS | Engine Size | GPU VRAM | Accuracy vs. TFLite FP32 |
+| Stage | Latency | Warm FPS | Sustained FPS | Engine Size | GPU VRAM | Accuracy vs. TFLite FP32 |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | TFLite CPU (`ai_edge_litert` XNNPACK) | 2,264–5,350 ms | 0.2–0.4 FPS | — | 1,785.9 MB | — | Reference |
 | TRT Mixed-Precision FP16 | 26.22 ms | 38.1 FPS | 38.0 FPS | 897.2 MB | 1,701 MB | Cosine `0.99996–1.00000` |
@@ -76,6 +54,8 @@ All isolated GPU numbers were measured warm (`100` runs after `20` warmup, inclu
 ## How the 4-Stage Conversion & Optimization Pipeline Works
 
 Google distributes `gmr_head` and `glr_head_large` as **JAX-exported FP32 TFLite FlatBuffers** with decomposed LayerNorm and multi-head attention graphs. Optimizing them for TensorRT 11.5 required four stages:
+
+![TensorRT 11.5 Four-Stage Conversion and SmoothQuant INT8 Pipeline](images/tensorrt_conversion_pipeline.svg)
 
 ### Stage 1: Zero-Copy `mmap` TFLite → FP32 ONNX with Fused `LayerNormalization`
 - **Scripts:** [`convert_gmr_to_onnx.py`](../native/scripts/convert_gmr_to_onnx.py), [`convert_and_build_glr_large.py`](../native/scripts/convert_and_build_glr_large.py)
@@ -120,6 +100,8 @@ Four findings drove the final INT8 recipe:
 ---
 
 ## Direct 383-PCA GNM Head vs. 68-Channel OpenXR Avatars
+
+![How Canonical Tracking Outputs Map to Direct 383-PCA GNM Head vs 68-Channel OpenXR Avatars](images/rig_mapping_pipeline.png)
 
 Standard `.glb` avatars compress `gmr_head`'s 383-dim PCA expression vector through Google's `gnm-expression-mapper-v4` MLP into 68 semantic OpenXR channels. Selecting **GNM Head (383-PCA)** (`native/app/gnm_head_mesh.py`) bypasses that compression and evaluates Google's official `v4_0/gnm_head.npz` directly (17,821 vertices, 33,788 visible triangles after dropping the opaque outer cornea shell `eye_exteriors` so the real scleras, irises, and pupils render cleanly):
 

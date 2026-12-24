@@ -1,0 +1,389 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 740" width="1240" height="740" role="img" aria-label="Internal Neural Architecture of gmr_head and glr_head_large">
+  <defs>
+    <pattern id="dotgrid" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#CBD5E1" opacity="0.55"/>
+    </pattern>
+    <linearGradient id="top-accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="55%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="hero-blue" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+    <linearGradient id="hero-dark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748B"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#2563EB"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#059669"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#C2410C"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1240" height="740" fill="#F8FAFC"/>
+  <rect x="0" y="0" width="1240" height="740" fill="url(#dotgrid)"/>
+  <rect x="1" y="1" width="1238" height="738" rx="12" fill="none" stroke="#E2E8F0" stroke-width="2"/>
+  <rect x="0" y="0" width="1240" height="5" fill="url(#top-accent)"/>
+  <rect x="44" y="24" width="283" height="22" rx="11" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
+  <text x="185.5" y="39" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#2563EB" letter-spacing="0.6">NEURAL MODEL ARCHITECTURE · GNM v4.0</text>
+  <text x="44" y="72" xml:space="preserve" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="22" font-weight="700"><tspan fill="#0F172A">Both models share a </tspan><tspan fill="#2563EB">24-layer ViT-Large encoder</tspan><tspan fill="#0F172A">, differing in </tspan><tspan fill="#4F46E5">tokens &amp; query decoder</tspan></text>
+  <text x="44" y="95" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="13" fill="#64748B">Exact ONNX layer topology with visual Transformer blocks, residual paths, and TensorRT 11.5 precision mapping</text>
+  <rect x="44" y="114" width="1152" height="266" rx="12" fill="#EFF6FF" fill-opacity="0.25" stroke="#BFDBFE" stroke-width="1.5" stroke-dasharray="6,4"/>
+  <rect x="58" y="104" width="457" height="20" rx="10" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
+  <text x="286.5" y="117.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#2563EB" letter-spacing="0.5">gmr_head  ·  ~446M PARAMS  ·  634 MB SQ-INT8  ·  16.5 MS (60.7 FPS)</text>
+  <rect x="62" y="149" width="178" height="198" rx="10" fill="#0F172A" opacity="0.045"/>
+  <rect x="62" y="147.5" width="178" height="198" rx="10" fill="#0F172A" opacity="0.035"/>
+  <rect x="62" y="146" width="178" height="198" rx="10" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.4"/>
+  <text x="76" y="169" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#0F172A">Patch Stem</text>
+  <text x="76" y="185" font-family="Consolas, Menlo, monospace" font-size="9.5" fill="#64748B">252² RGB · Conv 14×14</text>
+  <rect x="108" y="198" width="84" height="84" rx="6" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+  <ellipse cx="150.0" cy="242.0" rx="23.520000000000003" ry="28.560000000000002" fill="#2563EB" opacity="0.18"/>
+  <circle cx="141.6" cy="236.96" r="2.2" fill="#2563EB" opacity="0.55"/>
+  <circle cx="158.4" cy="236.96" r="2.2" fill="#2563EB" opacity="0.55"/>
+  <path d="M 141.6 252.08 Q 150.0 257.12 158.4 252.08" fill="none" stroke="#2563EB" stroke-width="1.5" opacity="0.6"/>
+  <line x1="122.0" y1="198" x2="122.0" y2="282" stroke="#2563EB" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="108" y1="212.0" x2="192" y2="212.0" stroke="#2563EB" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="136.0" y1="198" x2="136.0" y2="282" stroke="#2563EB" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="108" y1="226.0" x2="192" y2="226.0" stroke="#2563EB" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="150.0" y1="198" x2="150.0" y2="282" stroke="#2563EB" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="108" y1="240.0" x2="192" y2="240.0" stroke="#2563EB" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="164.0" y1="198" x2="164.0" y2="282" stroke="#2563EB" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="108" y1="254.0" x2="192" y2="254.0" stroke="#2563EB" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="178.0" y1="198" x2="178.0" y2="282" stroke="#2563EB" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="108" y1="268.0" x2="192" y2="268.0" stroke="#2563EB" stroke-opacity="0.28" stroke-width="0.9"/>
+  <rect x="122.0" y="212.0" width="14.0" height="14.0" fill="#2563EB" opacity="0.35" stroke="#2563EB" stroke-width="1.3"/>
+  <text x="150" y="302" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#334155">18×18 + 2 tokens</text>
+  <rect x="86" y="314" width="108" height="20" rx="10" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
+  <text x="140.0" y="327.5" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" font-weight="700" fill="#2563EB">[1, 326, 1024]</text>
+  <path d="M 240.0 245.0 L 272.0 245.0" fill="none" stroke="#2563EB" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arr-blue)"/>
+  <rect x="288" y="136" width="308" height="198" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" opacity="0.54"/>
+  <rect x="283" y="141" width="308" height="198" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" opacity="0.72"/>
+  <rect x="278" y="149" width="308" height="198" rx="10" fill="#0F172A" opacity="0.045"/>
+  <rect x="278" y="147.5" width="308" height="198" rx="10" fill="#0F172A" opacity="0.035"/>
+  <rect x="278" y="146" width="308" height="198" rx="10" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.6"/>
+  <rect x="278" y="146" width="308" height="4" rx="2" fill="#2563EB"/>
+  <text x="292" y="170" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#1D4ED8">ViT-Large Encoder</text>
+  <rect x="488" y="154" width="77" height="20" rx="10" fill="#2563EB" stroke="#2563EB" stroke-width="1"/>
+  <text x="526.5" y="167.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">×24 Blocks</text>
+  <text x="292" y="188" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#64748B">[1, 326, 1024] · 16 heads × 64</text>
+  <path d="M 300 204 L 292 204 Q 288 204 288 208 L 288 250 Q 288 254 292 254 L 301 254" fill="none" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr-slate)"/>
+  <circle cx="310" cy="254" r="7.5" fill="#FFFFFF" stroke="#64748B" stroke-width="1.4"/>
+  <text x="310" y="257.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="700" fill="#334155">+</text>
+  <rect x="314" y="198" width="256" height="44" rx="6" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.2"/>
+  <rect x="320" y="204" width="114" height="32" rx="4" fill="#2563EB"/>
+  <text x="377" y="219" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#FFFFFF">LN → Q/K/V</text>
+  <text x="377" y="231" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="9" fill="#DBEAFE">SQ-INT8</text>
+  <rect x="440" y="204" width="124" height="32" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+  <text x="502" y="219" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#1D4ED8">FlashAttn + O</text>
+  <text x="502" y="231" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="9" fill="#64748B">FP16 Flash + O</text>
+  <path d="M 300 268 L 292 268 Q 288 268 288 272 L 288 318 Q 288 322 292 322 L 301 322" fill="none" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr-slate)"/>
+  <circle cx="310" cy="322" r="7.5" fill="#FFFFFF" stroke="#64748B" stroke-width="1.4"/>
+  <text x="310" y="325.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="700" fill="#334155">+</text>
+  <rect x="314" y="264" width="256" height="44" rx="6" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+  <rect x="320" y="270" width="122" height="32" rx="4" fill="#2563EB"/>
+  <text x="381" y="285" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#FFFFFF">LN → FC1 (4096)</text>
+  <text x="381" y="297" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="9" fill="#DBEAFE">SQ-INT8 (LN fold)</text>
+  <rect x="448" y="270" width="116" height="32" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+  <text x="506" y="285" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#334155">GELU → FC2</text>
+  <text x="506" y="297" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="9" fill="#64748B">FP16 protected</text>
+  <text x="442" y="329" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" fill="#64748B">Residual Pre-Norm Transformer ×24</text>
+  <path d="M 596.0 245.0 L 626.0 245.0" fill="none" stroke="#4F46E5" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arr-blue)"/>
+  <rect x="637" y="141" width="290" height="198" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" opacity="0.72"/>
+  <rect x="632" y="149" width="290" height="198" rx="10" fill="#0F172A" opacity="0.045"/>
+  <rect x="632" y="147.5" width="290" height="198" rx="10" fill="#0F172A" opacity="0.035"/>
+  <rect x="632" y="146" width="290" height="198" rx="10" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1.6"/>
+  <rect x="632" y="146" width="290" height="4" rx="2" fill="#4F46E5"/>
+  <text x="646" y="170" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#4F46E5">Cross-Attn Decoder</text>
+  <rect x="820" y="154" width="77" height="20" rx="10" fill="#4F46E5" stroke="#4F46E5" stroke-width="1"/>
+  <text x="858.5" y="167.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">×10 Blocks</text>
+  <text x="646" y="188" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" fill="#64748B">9 learned queries attend to 327 tokens</text>
+  <text x="646" y="210" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#4F46E5">9 Learned Queries [1, 9, 1024]</text>
+  <rect x="646" y="216" width="22" height="14" rx="3" fill="#4F46E5" opacity="0.55"/>
+  <rect x="674" y="216" width="22" height="14" rx="3" fill="#4F46E5" opacity="0.73"/>
+  <rect x="702" y="216" width="22" height="14" rx="3" fill="#4F46E5" opacity="0.91"/>
+  <rect x="730" y="216" width="22" height="14" rx="3" fill="#4F46E5" opacity="0.55"/>
+  <rect x="758" y="216" width="22" height="14" rx="3" fill="#4F46E5" opacity="0.73"/>
+  <rect x="786" y="216" width="22" height="14" rx="3" fill="#4F46E5" opacity="0.91"/>
+  <rect x="814" y="216" width="22" height="14" rx="3" fill="#4F46E5" opacity="0.55"/>
+  <rect x="842" y="216" width="22" height="14" rx="3" fill="#4F46E5" opacity="0.73"/>
+  <rect x="870" y="216" width="22" height="14" rx="3" fill="#4F46E5" opacity="0.91"/>
+  <line x1="686" y1="230" x2="686" y2="242" stroke="#818CF8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <line x1="686" y1="274" x2="686" y2="285" stroke="#94A3B8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <line x1="744" y1="230" x2="744" y2="242" stroke="#818CF8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <line x1="744" y1="274" x2="744" y2="285" stroke="#94A3B8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <line x1="804" y1="230" x2="804" y2="242" stroke="#818CF8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <line x1="804" y1="274" x2="804" y2="285" stroke="#94A3B8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <line x1="862" y1="230" x2="862" y2="242" stroke="#818CF8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <line x1="862" y1="274" x2="862" y2="285" stroke="#94A3B8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <rect x="646" y="242" width="256" height="32" rx="6" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1.2"/>
+  <text x="774" y="262" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="700" fill="#4F46E5">9× Self-Attn + 10× Cross-Attn (Flash)</text>
+  <text x="646" y="296" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#64748B">Image Memory [1, 327, 1024]</text>
+  <rect x="646.0" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="658.8" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="671.6" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="684.4" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="697.2" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="710.0" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="722.8" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="735.6" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="748.4" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="761.2" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="774.0" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="786.8" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="799.6" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="812.4" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="825.2" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="838.0" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="850.8" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="863.6" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="876.4" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <rect x="889.2" y="302" width="9" height="10" rx="2" fill="#94A3B8" opacity="0.55"/>
+  <text x="646" y="331" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" fill="#334155">FFN1 SQ-INT8 · o_proj + fc2 FP16 (4096)</text>
+  <path d="M 928.0 245.0 L 956.0 245.0" fill="none" stroke="#C2410C" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arr-amber)"/>
+  <rect x="962" y="149" width="214" height="198" rx="10" fill="#0F172A" opacity="0.045"/>
+  <rect x="962" y="147.5" width="214" height="198" rx="10" fill="#0F172A" opacity="0.035"/>
+  <rect x="962" y="146" width="214" height="198" rx="10" fill="#FFFFFF" stroke="#FED7AA" stroke-width="1.6"/>
+  <rect x="962" y="146" width="214" height="4" rx="2" fill="#C2410C"/>
+  <text x="976" y="170" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#C2410C">4 Regression Heads</text>
+  <rect x="1118" y="154" width="40" height="20" rx="10" fill="#C2410C" stroke="#C2410C" stroke-width="1"/>
+  <text x="1138.0" y="167.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">FP32</text>
+  <text x="976" y="200" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="700" fill="#0F172A">expr</text>
+  <rect x="1030" y="189" width="94" height="14" rx="3" fill="#C2410C" opacity="0.22" stroke="#C2410C" stroke-width="1"/>
+  <text x="1130" y="200" font-family="Consolas, Menlo, monospace" font-size="10" font-weight="700" fill="#9A3412">[383]</text>
+  <text x="976" y="231" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="700" fill="#0F172A">identity</text>
+  <rect x="1030" y="220" width="68" height="14" rx="3" fill="#C2410C" opacity="0.22" stroke="#C2410C" stroke-width="1"/>
+  <text x="1104" y="231" font-family="Consolas, Menlo, monospace" font-size="10" font-weight="700" fill="#9A3412">[253]</text>
+  <text x="976" y="262" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="700" fill="#0F172A">rotmats</text>
+  <rect x="1030" y="251" width="48" height="14" rx="3" fill="#C2410C" opacity="0.22" stroke="#C2410C" stroke-width="1"/>
+  <text x="1084" y="262" font-family="Consolas, Menlo, monospace" font-size="10" font-weight="700" fill="#9A3412">[4×3×3]</text>
+  <text x="976" y="293" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="700" fill="#0F172A">trans</text>
+  <rect x="1030" y="282" width="26" height="14" rx="3" fill="#C2410C" opacity="0.22" stroke="#C2410C" stroke-width="1"/>
+  <text x="1062" y="293" font-family="Consolas, Menlo, monospace" font-size="10" font-weight="700" fill="#9A3412">[3]</text>
+  <text x="976" y="331" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" fill="#64748B">6D rotation → Gram-Schmidt</text>
+  <rect x="44" y="412" width="1152" height="268" rx="12" fill="#F1F5F9" fill-opacity="0.35" stroke="#CBD5E1" stroke-width="1.5" stroke-dasharray="6,4"/>
+  <rect x="58" y="402" width="633" height="20" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="374.5" y="415.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#475569" letter-spacing="0.5">glr_head_large  ·  ~378M PARAMS  ·  540 MB SQ-INT8  ·  45.5 MS (22.0 FPS)  ·  3.1× MORE TOKENS</text>
+  <rect x="62" y="447" width="178" height="198" rx="10" fill="#0F172A" opacity="0.045"/>
+  <rect x="62" y="445.5" width="178" height="198" rx="10" fill="#0F172A" opacity="0.035"/>
+  <rect x="62" y="444" width="178" height="198" rx="10" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.4"/>
+  <text x="76" y="467" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#0F172A">Patch Stem</text>
+  <text x="76" y="483" font-family="Consolas, Menlo, monospace" font-size="9.5" fill="#64748B">448² RGB · Conv 14×14</text>
+  <rect x="108" y="496" width="84" height="84" rx="6" fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.5"/>
+  <ellipse cx="150.0" cy="540.0" rx="23.520000000000003" ry="28.560000000000002" fill="#4F46E5" opacity="0.18"/>
+  <circle cx="141.6" cy="534.96" r="2.2" fill="#4F46E5" opacity="0.55"/>
+  <circle cx="158.4" cy="534.96" r="2.2" fill="#4F46E5" opacity="0.55"/>
+  <path d="M 141.6 550.08 Q 150.0 555.12 158.4 550.08" fill="none" stroke="#4F46E5" stroke-width="1.5" opacity="0.6"/>
+  <line x1="118.5" y1="496" x2="118.5" y2="580" stroke="#4F46E5" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="108" y1="506.5" x2="192" y2="506.5" stroke="#4F46E5" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="129.0" y1="496" x2="129.0" y2="580" stroke="#4F46E5" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="108" y1="517.0" x2="192" y2="517.0" stroke="#4F46E5" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="139.5" y1="496" x2="139.5" y2="580" stroke="#4F46E5" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="108" y1="527.5" x2="192" y2="527.5" stroke="#4F46E5" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="150.0" y1="496" x2="150.0" y2="580" stroke="#4F46E5" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="108" y1="538.0" x2="192" y2="538.0" stroke="#4F46E5" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="160.5" y1="496" x2="160.5" y2="580" stroke="#4F46E5" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="108" y1="548.5" x2="192" y2="548.5" stroke="#4F46E5" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="171.0" y1="496" x2="171.0" y2="580" stroke="#4F46E5" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="108" y1="559.0" x2="192" y2="559.0" stroke="#4F46E5" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="181.5" y1="496" x2="181.5" y2="580" stroke="#4F46E5" stroke-opacity="0.28" stroke-width="0.9"/>
+  <line x1="108" y1="569.5" x2="192" y2="569.5" stroke="#4F46E5" stroke-opacity="0.28" stroke-width="0.9"/>
+  <rect x="118.5" y="506.5" width="10.5" height="10.5" fill="#4F46E5" opacity="0.35" stroke="#4F46E5" stroke-width="1.3"/>
+  <text x="150" y="600" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#334155">32×32 + 2 tokens</text>
+  <rect x="82" y="612" width="115" height="20" rx="10" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1"/>
+  <text x="139.5" y="625.5" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="10.5" font-weight="700" fill="#4F46E5">[1, 1026, 1024]</text>
+  <path d="M 240.0 543.0 L 272.0 543.0" fill="none" stroke="#64748B" stroke-width="1.9" stroke-linecap="round" marker-end="url(#arr-slate)"/>
+  <rect x="288" y="434" width="308" height="198" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" opacity="0.54"/>
+  <rect x="283" y="439" width="308" height="198" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" opacity="0.72"/>
+  <rect x="278" y="447" width="308" height="198" rx="10" fill="#0F172A" opacity="0.045"/>
+  <rect x="278" y="445.5" width="308" height="198" rx="10" fill="#0F172A" opacity="0.035"/>
+  <rect x="278" y="444" width="308" height="198" rx="10" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.6"/>
+  <rect x="278" y="444" width="308" height="4" rx="2" fill="#2563EB"/>
+  <text x="292" y="468" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#1D4ED8">ViT-Large Encoder</text>
+  <rect x="488" y="452" width="77" height="20" rx="10" fill="#2563EB" stroke="#2563EB" stroke-width="1"/>
+  <text x="526.5" y="465.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">×24 Blocks</text>
+  <text x="292" y="486" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#64748B">[1, 1026, 1024] · 16 heads × 64</text>
+  <path d="M 300 502 L 292 502 Q 288 502 288 506 L 288 548 Q 288 552 292 552 L 301 552" fill="none" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr-slate)"/>
+  <circle cx="310" cy="552" r="7.5" fill="#FFFFFF" stroke="#64748B" stroke-width="1.4"/>
+  <text x="310" y="555.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="700" fill="#334155">+</text>
+  <rect x="314" y="496" width="256" height="44" rx="6" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.2"/>
+  <rect x="320" y="502" width="114" height="32" rx="4" fill="#2563EB"/>
+  <text x="377" y="517" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#FFFFFF">LN → Q/K/V</text>
+  <text x="377" y="529" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="9" fill="#DBEAFE">SQ-INT8</text>
+  <rect x="440" y="502" width="124" height="32" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.1"/>
+  <text x="502" y="517" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#1D4ED8">FlashAttn + O</text>
+  <text x="502" y="529" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="9" fill="#64748B">-41% Flash O(N²)</text>
+  <path d="M 300 566 L 292 566 Q 288 566 288 570 L 288 616 Q 288 620 292 620 L 301 620" fill="none" stroke="#94A3B8" stroke-width="1.5" marker-end="url(#arr-slate)"/>
+  <circle cx="310" cy="620" r="7.5" fill="#FFFFFF" stroke="#64748B" stroke-width="1.4"/>
+  <text x="310" y="623.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="700" fill="#334155">+</text>
+  <rect x="314" y="562" width="256" height="44" rx="6" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+  <rect x="320" y="568" width="122" height="32" rx="4" fill="#2563EB"/>
+  <text x="381" y="583" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#FFFFFF">LN → FC1 (4096)</text>
+  <text x="381" y="595" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="9" fill="#DBEAFE">SQ-INT8 (LN fold)</text>
+  <rect x="448" y="568" width="116" height="32" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.1"/>
+  <text x="506" y="583" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#334155">GELU → FC2</text>
+  <text x="506" y="595" text-anchor="middle" font-family="Consolas, Menlo, monospace" font-size="9" fill="#64748B">FP16 protected</text>
+  <text x="442" y="627" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" fill="#64748B">Residual Pre-Norm Transformer ×24</text>
+  <path d="M 596.0 543.0 L 626.0 543.0" fill="none" stroke="#4F46E5" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arr-blue)"/>
+  <rect x="637" y="439" width="290" height="198" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" opacity="0.72"/>
+  <rect x="632" y="447" width="290" height="198" rx="10" fill="#0F172A" opacity="0.045"/>
+  <rect x="632" y="445.5" width="290" height="198" rx="10" fill="#0F172A" opacity="0.035"/>
+  <rect x="632" y="444" width="290" height="198" rx="10" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1.6"/>
+  <rect x="632" y="444" width="290" height="4" rx="2" fill="#4F46E5"/>
+  <text x="646" y="468" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#4F46E5">Landmark Decoder</text>
+  <rect x="806" y="452" width="77" height="20" rx="10" fill="#4F46E5" stroke="#4F46E5" stroke-width="1"/>
+  <text x="844.5" y="465.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">3+8 Layers</text>
+  <text x="646" y="486" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" fill="#64748B">729 landmark queries attend to 1,030 tokens</text>
+  <text x="646" y="508" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#4F46E5">729 Landmark Queries [1, 729, 1024]</text>
+  <rect x="646.0" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="655.1" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="664.2" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="673.3" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="682.4" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="691.5" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="700.6" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="709.7" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="718.8" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="727.9" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="737.0" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="746.1" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="755.2" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="764.3" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="773.4" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="782.5" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="791.6" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="800.7" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="809.8" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="818.9" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="828.0" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="837.1" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="846.2" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="855.3" y="514" width="6.2" height="14" rx="1.5" fill="#4F46E5" opacity="0.78"/>
+  <rect x="864.4" y="514" width="6.2" height="14" rx="1.5" fill="#E11D48" opacity="0.78"/>
+  <rect x="873.5" y="514" width="6.2" height="14" rx="1.5" fill="#E11D48" opacity="0.78"/>
+  <rect x="882.6" y="514" width="6.2" height="14" rx="1.5" fill="#E11D48" opacity="0.78"/>
+  <rect x="891.7" y="514" width="6.2" height="14" rx="1.5" fill="#E11D48" opacity="0.78"/>
+  <line x1="686" y1="528" x2="686" y2="540" stroke="#818CF8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <line x1="686" y1="572" x2="686" y2="583" stroke="#94A3B8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <line x1="744" y1="528" x2="744" y2="540" stroke="#818CF8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <line x1="744" y1="572" x2="744" y2="583" stroke="#94A3B8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <line x1="804" y1="528" x2="804" y2="540" stroke="#818CF8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <line x1="804" y1="572" x2="804" y2="583" stroke="#94A3B8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <line x1="862" y1="528" x2="862" y2="540" stroke="#818CF8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <line x1="862" y1="572" x2="862" y2="583" stroke="#94A3B8" stroke-width="1.2" stroke-dasharray="2,2"/>
+  <rect x="646" y="540" width="256" height="32" rx="6" fill="#EEF2FF" stroke="#C7D2FE" stroke-width="1.2"/>
+  <text x="774" y="560" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" font-weight="700" fill="#4F46E5">3× Context [4] + 8× Cross-Attn (Flash)</text>
+  <text x="646" y="594" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#64748B">Memory [1, 1030, 1024]  (rose = 66 tongue)</text>
+  <rect x="646.0" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="656.6" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="667.2" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="677.8" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="688.4" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="699.0" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="709.6" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="720.2" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="730.8" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="741.4" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="752.0" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="762.6" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="773.2" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="783.8" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="794.4" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="805.0" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="815.6" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="826.2" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="836.8" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="847.4" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="858.0" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="868.6" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="879.2" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <rect x="889.8" y="600" width="7.4" height="10" rx="1.5" fill="#94A3B8" opacity="0.55"/>
+  <text x="646" y="629" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" fill="#334155">FFN1 SQ-INT8 (2048) · o_proj + fc2 FP16</text>
+  <path d="M 928.0 543.0 L 956.0 543.0" fill="none" stroke="#C2410C" stroke-width="2.0" stroke-linecap="round" marker-end="url(#arr-amber)"/>
+  <rect x="962" y="447" width="214" height="198" rx="10" fill="#0F172A" opacity="0.045"/>
+  <rect x="962" y="445.5" width="214" height="198" rx="10" fill="#0F172A" opacity="0.035"/>
+  <rect x="962" y="444" width="214" height="198" rx="10" fill="#FFFFFF" stroke="#FED7AA" stroke-width="1.6"/>
+  <rect x="962" y="444" width="214" height="4" rx="2" fill="#C2410C"/>
+  <text x="976" y="468" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#C2410C">Decode Heads</text>
+  <rect x="1118" y="452" width="40" height="20" rx="10" fill="#C2410C" stroke="#C2410C" stroke-width="1"/>
+  <text x="1138.0" y="465.5" text-anchor="middle" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">FP32</text>
+  <circle cx="1101.8" cy="534.0" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1099.8" cy="547.8" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1094.1" cy="559.9" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1085.4" cy="568.9" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1074.7" cy="573.7" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1063.3" cy="573.7" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1052.6" cy="568.9" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1043.9" cy="559.9" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1038.2" cy="547.8" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1036.2" cy="534.0" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1038.2" cy="520.2" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1043.9" cy="508.1" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1052.6" cy="499.1" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1063.3" cy="494.3" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1074.7" cy="494.3" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1085.4" cy="499.1" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1094.1" cy="508.1" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1099.8" cy="520.2" r="1.45" fill="#2563EB" opacity="0.75"/>
+  <circle cx="1062.3" cy="521.5" r="1.25" fill="#1E293B"/>
+  <circle cx="1058.9" cy="520.2" r="1.25" fill="#1E293B"/>
+  <circle cx="1055.6" cy="519.7" r="1.25" fill="#1E293B"/>
+  <circle cx="1052.2" cy="520.2" r="1.25" fill="#1E293B"/>
+  <circle cx="1048.8" cy="521.5" r="1.25" fill="#1E293B"/>
+  <circle cx="1062.3" cy="529.0" r="1.25" fill="#059669"/>
+  <circle cx="1059.3" cy="531.9" r="1.25" fill="#059669"/>
+  <circle cx="1053.5" cy="531.9" r="1.25" fill="#059669"/>
+  <circle cx="1050.5" cy="529.0" r="1.25" fill="#059669"/>
+  <circle cx="1053.5" cy="526.1" r="1.25" fill="#059669"/>
+  <circle cx="1059.3" cy="526.1" r="1.25" fill="#059669"/>
+  <circle cx="1075.7" cy="521.5" r="1.25" fill="#1E293B"/>
+  <circle cx="1079.1" cy="520.2" r="1.25" fill="#1E293B"/>
+  <circle cx="1082.4" cy="519.7" r="1.25" fill="#1E293B"/>
+  <circle cx="1085.8" cy="520.2" r="1.25" fill="#1E293B"/>
+  <circle cx="1089.2" cy="521.5" r="1.25" fill="#1E293B"/>
+  <circle cx="1087.5" cy="529.0" r="1.25" fill="#059669"/>
+  <circle cx="1084.5" cy="531.9" r="1.25" fill="#059669"/>
+  <circle cx="1078.7" cy="531.9" r="1.25" fill="#059669"/>
+  <circle cx="1075.7" cy="529.0" r="1.25" fill="#059669"/>
+  <circle cx="1078.7" cy="526.1" r="1.25" fill="#059669"/>
+  <circle cx="1084.5" cy="526.1" r="1.25" fill="#059669"/>
+  <circle cx="1069.0" cy="530.6" r="1.25" fill="#475569"/>
+  <circle cx="1069.0" cy="535.7" r="1.25" fill="#475569"/>
+  <circle cx="1069.0" cy="540.7" r="1.25" fill="#475569"/>
+  <circle cx="1080.8" cy="552.5" r="1.3" fill="#4F46E5"/>
+  <circle cx="1077.3" cy="556.6" r="1.3" fill="#4F46E5"/>
+  <circle cx="1069.0" cy="558.4" r="1.3" fill="#4F46E5"/>
+  <circle cx="1060.7" cy="556.6" r="1.3" fill="#4F46E5"/>
+  <circle cx="1057.2" cy="552.5" r="1.3" fill="#4F46E5"/>
+  <circle cx="1060.7" cy="548.3" r="1.3" fill="#4F46E5"/>
+  <circle cx="1069.0" cy="546.6" r="1.3" fill="#4F46E5"/>
+  <circle cx="1077.3" cy="548.3" r="1.3" fill="#4F46E5"/>
+  <circle cx="1065.0" cy="553.3" r="1.45" fill="#E11D48"/>
+  <circle cx="1069.0" cy="555.3" r="1.45" fill="#E11D48"/>
+  <circle cx="1073.0" cy="553.3" r="1.45" fill="#E11D48"/>
+  <circle cx="1067.0" cy="557.3" r="1.45" fill="#E11D48"/>
+  <circle cx="1071.0" cy="557.3" r="1.45" fill="#E11D48"/>
+  <circle cx="1069.0" cy="551.3" r="1.45" fill="#E11D48"/>
+  <text x="976" y="596" font-family="Consolas, Menlo, monospace" font-size="10.5" font-weight="700" fill="#0F172A">8× Δxy → [729, 2] px</text>
+  <text x="976" y="613" font-family="Consolas, Menlo, monospace" font-size="10.5" fill="#9A3412">softplus → [729, 1] σ²</text>
+  <text x="976" y="630" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10" font-weight="700" fill="#059669">0.47–0.52 px mean error</text>
+  <line x1="44" y1="696" x2="1196" y2="696" stroke="#E2E8F0" stroke-width="1"/>
+  <text x="44.0" y="720" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#64748B" letter-spacing="0.5">LEGEND</text>
+  <rect x="106.0" y="710" width="14" height="12" rx="3" fill="#2563EB"/>
+  <text x="126.0" y="720" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#334155">SmoothQuant INT8 (Tensor Core)</text>
+  <rect x="328.0" y="710" width="14" height="12" rx="3" fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.5"/>
+  <text x="348.0" y="720" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#334155">FP16 Opset-23 FlashAttention</text>
+  <rect x="538.0" y="710" width="14" height="12" rx="3" fill="#F1F5F9" stroke="#475569" stroke-width="1.5"/>
+  <text x="558.0" y="720" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#334155">Protected FP16 (o_proj &amp; fc2)</text>
+  <rect x="754.0" y="710" width="14" height="12" rx="3" fill="#FFF7ED" stroke="#C2410C" stroke-width="1.5"/>
+  <text x="774.0" y="720" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="11" fill="#334155">Protected FP32 Heads</text>
+  <text x="1196" y="720" text-anchor="end" font-family="Segoe UI, Arial, Helvetica, sans-serif" font-size="10.5" fill="#94A3B8">Extracted from ONNX graphs</text>
+</svg>
