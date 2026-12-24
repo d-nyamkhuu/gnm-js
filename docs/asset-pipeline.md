@@ -98,9 +98,13 @@ git tag v0.2.1
 git push origin v0.2.1
 ```
 
-Authentication supports either:
-1. **npm Trusted Publishing (OIDC)** configured on npmjs.com for this repository (no secret required), or
-2. An `NPM_TOKEN` automation token under **GitHub Repository Settings → Secrets and variables → Actions**.
+The workflow signs in with npm Trusted Publishing, so it needs no secret. Set it up once:
+
+1. **Publish the first version by hand.** npm only accepts a trusted publisher for a package that already exists. From a clean checkout of `main`, run `npm login`, then `npm publish --access public`, and approve both with your 2FA.
+2. **Add the trusted publisher** under the package's **Settings → Trusted Publisher** on npmjs.com: GitHub Actions, owner `d-nyamkhuu`, repository `gnm-tracker`, workflow `publish-npm.yml`, no environment. Also allow direct `npm publish`, because the workflow doesn't use staged publishing.
+3. **Push a release tag within 2 days.** npm expires a new trusted publisher that hasn't published by then. The tag needs a newer version than the one you published by hand.
+
+Leave the `NPM_TOKEN` secret unset: if it exists, the workflow uses it instead, and npm is ending direct publishing with tokens in January 2027.
 
 ---
 
