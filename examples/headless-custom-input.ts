@@ -1,5 +1,5 @@
 /**
- * Example 2: Headless zero-Three.js usage (`gnm-js/core`) with custom inputs
+ * Example 2: Headless zero-Three.js usage (`gnm-tracker/core`) with custom inputs
  * (static <img>, <canvas>, WebRTC <video>, or ImageBitmap) for Babylon.js,
  * PlayCanvas, React Three Fiber, or WebSocket/WebRTC avatar streaming.
  */
@@ -9,7 +9,7 @@ export async function trackAnyInputHeadless(input: TrackableInput, isStaticPhoto
   // Zero Three.js imported! Works with any renderer or streaming protocol.
   const tracker = await GnmTracker.create({
     mode: 'turbo', // or 'gnm' for 729-pt + 5 tongue channels, or 'auto'
-    assetsBaseUrl: 'https://d-nyamkhuu.github.io/gnm-js/',
+    assetsBaseUrl: 'https://d-nyamkhuu.github.io/gnm-tracker/',
   });
 
   // Single-frame inference on ANY <img>, <video>, <canvas>, or ImageBitmap:

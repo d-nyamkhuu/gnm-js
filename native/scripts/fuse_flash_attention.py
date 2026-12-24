@@ -159,7 +159,7 @@ def fuse_attention_to_opset23(in_onnx: Path, out_onnx: Path, min_fused: float) -
     )
     out_model = helper.make_model(
         g,
-        producer_name="gnm-native-flash-attn",
+        producer_name="gnm-tracker-flash-attn",
         opset_imports=[helper.make_opsetid("", 23)],
     )
     out_model.ir_version = 10

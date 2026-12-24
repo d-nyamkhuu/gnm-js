@@ -58,7 +58,7 @@ export interface GnmTrackerOptions {
   /**
    * Base URL where `models/`, `data/`, `mediapipe/`, and `wasm/ort/` are hosted.
    * Defaults to `'./'`. Can be a relative path (e.g. `'/gnm-assets/'`) or full CDN URL
-   * (e.g. `'https://d-nyamkhuu.github.io/gnm-js/'`).
+   * (e.g. `'https://d-nyamkhuu.github.io/gnm-tracker/'`).
    */
   assetsBaseUrl?: string;
   /** Fine-grained overrides for individual model/WASM URLs. */

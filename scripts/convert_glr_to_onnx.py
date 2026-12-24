@@ -634,7 +634,7 @@ def convert_tflite_to_onnx(tflite_path: Path, fp16_backbone: bool = False) -> on
 
     model = helper.make_model(
         graph,
-        producer_name="gnm-js-converter",
+        producer_name="gnm-tracker-converter",
         opset_imports=[helper.make_opsetid("", 20)],
     )
     model.ir_version = 10
@@ -1222,7 +1222,7 @@ def fuse_transformer_contrib_ops(model: onnx.ModelProto) -> onnx.ModelProto:
     )
     fused = helper.make_model(
         g,
-        producer_name="gnm-js-converter",
+        producer_name="gnm-tracker-converter",
         opset_imports=[helper.make_opsetid("", 20), helper.make_opsetid("com.microsoft", 1)],
     )
     fused.ir_version = 10

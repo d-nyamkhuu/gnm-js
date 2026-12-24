@@ -395,7 +395,7 @@ def write_smoothquant_onnx(
             final_inits.append(t)
 
     g = helper.make_graph(new_nodes, model.graph.name + "_sq_int8", list(model.graph.input), list(model.graph.output), initializer=final_inits)
-    out_model = helper.make_model(g, producer_name="gnm-native-smoothquant", opset_imports=list(model.opset_import))
+    out_model = helper.make_model(g, producer_name="gnm-tracker-smoothquant", opset_imports=list(model.opset_import))
     out_model.ir_version = model.ir_version
 
     save_onnx_external(out_model, out_onnx)

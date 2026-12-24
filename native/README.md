@@ -1,11 +1,11 @@
-# GNM-Native Avatar Studio (How-to Guide & CLI Reference)
+# GNM Tracker for Python & GNM-Native Avatar Studio (How-to Guide & CLI Reference)
 
 Native **PySide6 + ModernGL (OpenGL 3.3 PBR) + NVIDIA TensorRT 11.5** desktop app that runs Google's full-size GNM v4.0 models (`gmr_head` and `glr_head_large`) locally on a **4 GB laptop GPU** (RTX 3050 Laptop or newer).
 
-- **Want the architecture, TensorRT 11.5 Q/DQ findings, and SmoothQuant INT8 ablation benchmarks?** Read **[`docs/tensorrt-optimization.md`](../docs/tensorrt-optimization.md)**.
+- **Want the architecture, TensorRT 11.5 Q/DQ findings, and SmoothQuant INT8 ablation benchmarks?** Read **[`docs/tensorrt-optimization.md`](https://github.com/d-nyamkhuu/gnm-tracker/blob/main/docs/tensorrt-optimization.md)**.
 - **Want to install, convert models, and run the app right now?** Follow the steps below.
 
-![GNM-Native Studio running GNM Head 383-PCA with gmr_head SmoothQuant INT8](../docs/images/native_studio_gnm_head.png)
+![GNM-Native Studio running GNM Head 383-PCA with gmr_head SmoothQuant INT8](https://raw.githubusercontent.com/d-nyamkhuu/gnm-tracker/main/docs/images/native_studio_gnm_head.png)
 
 ---
 
@@ -34,7 +34,9 @@ uv pip install --python .venv\Scripts\python.exe -e ".[all]"
 cd ..
 ```
 
-This installs the `gnm_native` Python package in editable mode alongside `tensorrt-cu13` (`11.5.x`) and `cuda-python` (plus optional `[app]` GUI and `[build]` ONNX/TFLite conversion extras).
+To use only the SDK in another project, install the released package with `pip install gnm-tracker`. It contains the Python code but no models or scripts, so you still need this repository for Steps 2 and 3, and the data files listed in Step 5 for `glr`.
+
+The commands above install the `gnm_tracker` Python package in editable mode alongside `tensorrt-cu13` (`11.5.x`) and `cuda-python` (plus optional `[app]` GUI and `[build]` ONNX/TFLite conversion extras).
 
 ---
 
@@ -106,7 +108,7 @@ native\.venv\Scripts\python.exe native\scripts\build_smoothquant_int8.py `
   --model glr --calibrate --build --alpha 0.5 --skip-gelu-fc2 --skip-o-proj --tag sq_int8_flash
 ```
 
-To calibrate on more faces than the sample clip has, add `--calib-media` with your own photos or videos. INT8 engines built before the held-out split used the two sample photos for calibration; rerun the last step to replace them. See [how accuracy is measured](../docs/tensorrt-optimization.md#rtx-3050-laptop-4-gb-benchmarks).
+To calibrate on more faces than the sample clip has, add `--calib-media` with your own photos or videos. INT8 engines built before the held-out split used the two sample photos for calibration; rerun the last step to replace them. See [how accuracy is measured](https://github.com/d-nyamkhuu/gnm-tracker/blob/main/docs/tensorrt-optimization.md#rtx-3050-laptop-4-gb-benchmarks).
 
 ---
 
@@ -124,7 +126,7 @@ native\.venv\Scripts\python.exe native\run_app.py --source video --avatar 2
 native\.venv\Scripts\python.exe native\run_app.py --source image3 --avatar 2 --engine "$env:LOCALAPPDATA\gnm-native-cache\glr_head_large\glr_head_large_sq_int8_flash.engine"
 ```
 
-![GNM-Native Studio running glr_head_large 729-point tracker with Ribbit](../docs/images/native_studio_glr_ribbit.png)
+![GNM-Native Studio running glr_head_large 729-point tracker with Ribbit](https://raw.githubusercontent.com/d-nyamkhuu/gnm-tracker/main/docs/images/native_studio_glr_ribbit.png)
 
 Inside the window you can hot-swap **Input Source**, **Avatar** (`Bloop`, `Ribbit`, `Mochi`, `Zorp`, `GNM Head (383-PCA)`, or any `.glb`), and **TensorRT Engine** live, adjust **Smoothing** and **Expr Gain**, click **Zero Pose** to re-center head/eye neutral, or toggle **Use Tracked Identity** when using `GNM Head` with `gmr_head`.
 
@@ -132,12 +134,12 @@ The avatar is drawn at your display's refresh rate, up to 120 Hz, however fast t
 
 ---
 
-## 5. Use as a Headless Python SDK (`gnm_native`)
+## 5. Use as a Headless Python SDK (`gnm_tracker`)
 
-`gnm_native` mirrors `gnm-js/core` with **zero PySide6 or OpenGL dependencies**, returning canonical 68-channel OpenXR weights, 383-dim PCA expressions, optional 253-dim identity, 3D head/eye pose, and (in `glr` mode) 729 dense landmarks:
+`gnm_tracker` mirrors the npm package's `gnm-tracker/core` with **zero PySide6 or OpenGL dependencies**, returning canonical 68-channel OpenXR weights, 383-dim PCA expressions, optional 253-dim identity, 3D head/eye pose, and (in `glr` mode) 729 dense landmarks:
 
 ```python
-from gnm_native import GnmTrtTracker, OpenXRIdx
+from gnm_tracker import GnmTrtTracker, OpenXRIdx
 
 with GnmTrtTracker(mode="gmr") as tracker:
     # Accepts an image path, PIL.Image, or OpenCV HxWx3 ndarray. A path is treated as a photo.
@@ -207,5 +209,5 @@ native\.venv\Scripts\python.exe native\examples\headless_tracking.py
 
 ## Further Reading
 
-- **[TensorRT 11.5 Conversion, FlashAttention & SmoothQuant INT8 Deep-Dive](../docs/tensorrt-optimization.md)** — Architecture diagram, RTX 3050 benchmark progression, and the full INT8 quantization ablation study.
-- **[Root README](../README.md)** — Web Studio, TypeScript SDK, and project overview.
+- **[TensorRT 11.5 Conversion, FlashAttention & SmoothQuant INT8 Deep-Dive](https://github.com/d-nyamkhuu/gnm-tracker/blob/main/docs/tensorrt-optimization.md)** — Architecture diagram, RTX 3050 benchmark progression, and the full INT8 quantization ablation study.
+- **[Root README](https://github.com/d-nyamkhuu/gnm-tracker/blob/main/README.md)** — Web Studio, TypeScript SDK, and project overview.

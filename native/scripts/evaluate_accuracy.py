@@ -132,8 +132,8 @@ def _rotation_error_deg(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 def _gmr_metrics(got: list[dict], ref: list[dict]) -> tuple[dict[str, float], list[float]]:
     if str(NATIVE_DIR) not in sys.path:
         sys.path.insert(0, str(NATIVE_DIR))
-    from gnm_native.app.openxr_mapper import OpenXRExpressionMapper
-    from gnm_native.app.paths import default_mapper_path
+    from gnm_tracker.app.openxr_mapper import OpenXRExpressionMapper
+    from gnm_tracker.app.paths import default_mapper_path
 
     mapper = OpenXRExpressionMapper(default_mapper_path())
     weights, rel, head, eye = [], [], [], []

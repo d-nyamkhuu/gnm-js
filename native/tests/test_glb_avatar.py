@@ -11,7 +11,7 @@ from pathlib import Path
 import _support as S  # noqa: I001  (must come first: installs the TensorRT stand-ins)
 import numpy as np
 
-from gnm_native.app.glb_avatar import GlbAvatar, OpenXRAvatarDriver, _bone_slot
+from gnm_tracker.app.glb_avatar import GlbAvatar, OpenXRAvatarDriver, _bone_slot
 
 TRI = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], np.float32)
 SQRT_HALF = float(np.sqrt(0.5))

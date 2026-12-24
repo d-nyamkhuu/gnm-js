@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Headless Python SDK example (`gnm_native`) mirroring `examples/headless-custom-input.ts`.
+Headless Python SDK example (`gnm_tracker`) mirroring `examples/headless-custom-input.ts`.
 
 Demonstrates:
   1. Single-image tracking on `public/samples/image_03.jpg` (zero PySide6 / OpenGL imported)
@@ -15,7 +15,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from gnm_native import (
+from gnm_tracker import (
     GnmHeadMeshDriver,
     GnmHeadMeshModel,
     GnmTrtTracker,

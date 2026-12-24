@@ -1,9 +1,9 @@
 """
-`gnm_native` — Zero-UI Python SDK for real-time NVIDIA TensorRT 11.5 facial,
+`gnm_tracker` — Zero-UI Python SDK for real-time NVIDIA TensorRT 11.5 facial,
 gaze, and tongue tracking using Google's full-size GNM v4.0 models
 (`gmr_head` and `glr_head_large`).
 
-Mirrors the ergonomics of `gnm-js` / `gnm-js/core` without importing PySide6
+Mirrors the ergonomics of the npm package `gnm-tracker` without importing PySide6
 or ModernGL, so you can integrate TensorRT tracking directly into OpenCV,
 PyTorch, Blender, Unreal/Maya Python bridges, or WebSocket/OSC servers.
 """

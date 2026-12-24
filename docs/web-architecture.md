@@ -2,7 +2,7 @@
 
 This document explains how the zero-backend browser studio (`src/`) achieves real-time tracking across mobile and desktop browsers, why **GNM HQ** throttles after 20 seconds on iPhone 16 Pro, and why **MediaPipe Turbo 60** runs at 50–60 FPS indefinitely.
 
-> Looking to run the web app or embed `gnm-js` in your project? See the [Root README](../README.md).
+> Looking to run the web app or embed `gnm-tracker` in your project? See the [Root README](../README.md).
 
 ---
 

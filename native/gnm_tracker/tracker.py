@@ -1,5 +1,5 @@
 """
-High-level headless `GnmTrtTracker` mirroring `GnmTracker` in `gnm-js/core`.
+High-level headless `GnmTrtTracker` mirroring `GnmTracker` in the npm package.
 
 Zero PySide6 / ModernGL dependencies: accepts OpenCV BGR/RGB NumPy arrays,
 PIL Images, image file paths, webcams, or video files and returns canonical

@@ -1,6 +1,6 @@
 /// <reference types="@webgpu/types" preserve="true" />
 /**
- * `gnm-js` — Client-Side Real-Time Facial & OpenXR 3D Avatar Tracking Library.
+ * `gnm-tracker` — Client-Side Real-Time Facial & OpenXR 3D Avatar Tracking Library.
  *
  * High-level API:
  * - `GnmTracker`: framework-agnostic tracker accepting `<video>`, `<img>`, `<canvas>`, or `ImageBitmap`

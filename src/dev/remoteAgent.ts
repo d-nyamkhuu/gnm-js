@@ -598,7 +598,7 @@ export function attachRemoteDebugAgent(app: RemoteAppHandle | null): void {
     document.body.style.cssText =
       'margin:0;background:#0b0f17;color:#e2e8f0;font:14px/1.45 -apple-system,system-ui,monospace;padding:18px;';
     const h = document.createElement('h2');
-    h.textContent = `GNM-JS Metal Bench Harness (${clientId})`;
+    h.textContent = `GNM Tracker Metal Bench Harness (${clientId})`;
     h.style.cssText = 'margin:0 0 8px;font-size:17px;color:#38bdf8;';
     const sub = document.createElement('div');
     sub.id = 'bench-status';

@@ -6,8 +6,8 @@
 <text x="40" y="50" font-size="26" font-weight="700" xml:space="preserve"><tspan fill="#111827">Two trackers run in the browser and </tspan><tspan fill="#1D4ED8">drive the same avatar</tspan></text>
 <text x="40" y="78" font-size="15" fill="#5B6472">Components inside the web app; no server does any tracking (C4 level 3)</text>
 <rect x="40" y="222" width="960" height="588" rx="12" fill="#EEF0FF" stroke="#4F46E5" stroke-width="1.25" stroke-dasharray="6 5"/>
-<rect x="54" y="208" width="267.32" height="28" rx="14" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.25"/>
-<text x="66" y="227" font-size="14" fill="#4F46E5" font-weight="700">gnm-js/core, usable without Three.js</text>
+<rect x="54" y="208" width="302.46" height="28" rx="14" fill="#FFFFFF" stroke="#4F46E5" stroke-width="1.25"/>
+<text x="66" y="227" font-size="14" fill="#4F46E5" font-weight="700">gnm-tracker/core, usable without Three.js</text>
 <rect x="40" y="878" width="960" height="126" rx="12" fill="#F1F5F9" stroke="#475569" stroke-width="1.25" stroke-dasharray="6 5"/>
 <rect x="54" y="864" width="183.858" height="28" rx="14" fill="#FFFFFF" stroke="#475569" stroke-width="1.25"/>
 <text x="66" y="883" font-size="14" fill="#475569" font-weight="700">Avatar, built on Three.js</text>

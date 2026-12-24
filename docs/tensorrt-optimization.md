@@ -11,7 +11,7 @@ This document explains **how and why** the native desktop app (`native/`) achiev
 ![Native app components: the capture, tracker and Qt main threads, from webcam frame to rendered avatar](images/native_architecture.svg)
 
 ### Threading & Camera Capture Design
-- **Strict CUDA thread affinity:** All TensorRT deserialization, `cudaMalloc`, `execute_async_v3`, hot-swapping, and teardown execute exclusively on the dedicated `TrackerWorker` `QThread` (`native/gnm_native/app/tracker_worker.py`).
+- **Strict CUDA thread affinity:** All TensorRT deserialization, `cudaMalloc`, `execute_async_v3`, hot-swapping, and teardown execute exclusively on the dedicated `TrackerWorker` `QThread` (`native/gnm_tracker/app/tracker_worker.py`).
 - **Async `MJPG` webcam capture:** Live webcams negotiate `MJPG` fourcc before resolution/FPS and read frames on a background `_AsyncCameraReader` thread so DirectShow blocking waits overlap with TensorRT execution instead of idling the GPU.
 - **Decoupled rendering:** The `QOpenGLWidget` viewport redraws at the display's refresh rate, up to 120 Hz, and interpolates poses and morph weights independently of tracker FPS so avatars stay smooth even if a webcam drops to 20–30 FPS in dim room light.
 
@@ -142,7 +142,7 @@ These are recorded values from the original study, measured on the two sample ph
 
 ![How a tracked face drives the GNM head with 383 values or an OpenXR avatar with 68 channels](images/rig_mapping_pipeline.svg)
 
-Standard `.glb` avatars compress `gmr_head`'s 383-dim PCA expression vector through Google's `gnm-expression-mapper-v4` MLP into 68 semantic OpenXR channels. Selecting **GNM Head (383-PCA)** (`native/gnm_native/app/gnm_head_mesh.py`) bypasses that compression and evaluates Google's official `v4_0/gnm_head.npz` directly (17,821 vertices, 33,788 visible triangles after dropping the opaque outer cornea shell `eye_exteriors` so the real scleras, irises, and pupils render cleanly):
+Standard `.glb` avatars compress `gmr_head`'s 383-dim PCA expression vector through Google's `gnm-expression-mapper-v4` MLP into 68 semantic OpenXR channels. Selecting **GNM Head (383-PCA)** (`native/gnm_tracker/app/gnm_head_mesh.py`) bypasses that compression and evaluates Google's official `v4_0/gnm_head.npz` directly (17,821 vertices, 33,788 visible triangles after dropping the opaque outer cornea shell `eye_exteriors` so the real scleras, irises, and pupils render cleanly):
 
 ![GNM Head 383-PCA Showcase across Neutral, Sample 01, and Sample 03](images/native_gnm_head_383pca.png)
 

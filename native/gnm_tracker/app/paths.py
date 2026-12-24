@@ -10,6 +10,7 @@ GNM_DATA_FILES = ("gnm_v4_landmarks.json", "gnm_v4_landmarks.bin")
 
 
 def default_cache_root() -> Path:
+    # Still uses the project's old name, so existing engines are found.
     local_app_data = os.environ.get("LOCALAPPDATA")
     if local_app_data:
         return Path(local_app_data) / "gnm-native-cache"
@@ -21,7 +22,7 @@ def default_mapper_path() -> Path:
 
 
 def _repo_data_dir() -> Path:
-    # <repo>/native/gnm_native/app/paths.py -> <repo>/public/data
+    # <repo>/native/gnm_tracker/app/paths.py -> <repo>/public/data
     return Path(__file__).resolve().parents[3] / "public" / "data"
 
 
@@ -51,6 +52,6 @@ def resolve_gnm_data_dir(data_dir: str | Path | None = None) -> Path:
     tried = "\n".join(f"  - {label}: {path}" for label, path in candidates)
     raise FileNotFoundError(
         f"GNM landmark basis not found ({' + '.join(GNM_DATA_FILES)}). Tried:\n{tried}\n"
-        f"Copy both files from the gnm-js repository's public/data folder, then pass "
+        f"Copy both files from the gnm-tracker repository's public/data folder, then pass "
         f"gnm_data_dir=<folder> or set {GNM_DATA_DIR_ENV}."
     )

@@ -93,7 +93,7 @@ def collect_eval_frames(roi_size: int, padding_mode: str) -> dict[str, np.ndarra
     """Held-out crops, located by the same face tracker that the app uses."""
     if str(NATIVE_DIR) not in sys.path:
         sys.path.insert(0, str(NATIVE_DIR))
-    from gnm_native.app.face_roi import FaceRoiTracker
+    from gnm_tracker.app.face_roi import FaceRoiTracker
 
     roi = FaceRoiTracker(roi_size=roi_size, expansion_factor=0.2)
     roi.set_roi_config(roi_size, padding_mode)

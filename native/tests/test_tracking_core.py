@@ -12,13 +12,13 @@ import _support as S  # noqa: I001  (must come first: installs the TensorRT stan
 import cv2
 import numpy as np
 
-import gnm_native.tracker as sdk
-from gnm_native.app import face_roi, paths
-from gnm_native.app.gnm_fitter import GnmLandmarkFitter, GnmLandmarkModel
-from gnm_native.app.imageio import read_image_bgr
-from gnm_native.app.openxr_mapper import OpenXRIdx, OpenXRSignalPostprocessor
-from gnm_native.app.trt_glr import GlrTrtEngine
-from gnm_native.app.trt_gmr import GmrTrtEngine
+import gnm_tracker.tracker as sdk
+from gnm_tracker.app import face_roi, paths
+from gnm_tracker.app.gnm_fitter import GnmLandmarkFitter, GnmLandmarkModel
+from gnm_tracker.app.imageio import read_image_bgr
+from gnm_tracker.app.openxr_mapper import OpenXRIdx, OpenXRSignalPostprocessor
+from gnm_tracker.app.trt_glr import GlrTrtEngine
+from gnm_tracker.app.trt_gmr import GmrTrtEngine
 
 DATA_DIR = S.REPO_ROOT / "public/data"
 
@@ -26,7 +26,7 @@ DATA_DIR = S.REPO_ROOT / "public/data"
 def make_engine(cls, *args):
     """Build an engine class on top of `FakeRunner` instead of TensorRT."""
     fake = type(cls.__name__, (cls,), {k: v for k, v in S.FakeRunner.__dict__.items() if not k.startswith("__")})
-    with mock.patch("gnm_native.app.trt_runtime.TrtBaseRunner.__init__", S.FakeRunner.__init__):
+    with mock.patch("gnm_tracker.app.trt_runtime.TrtBaseRunner.__init__", S.FakeRunner.__init__):
         return fake(*args)
 
 

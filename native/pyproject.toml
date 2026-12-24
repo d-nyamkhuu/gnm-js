@@ -1,13 +1,23 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "gnm-native"
+name = "gnm-tracker"
 version = "0.2.0"
 description = "Headless NVIDIA TensorRT 11.5 Python SDK & desktop studio for Google GNM v4.0 (gmr_head & glr_head_large)"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Nyamkhuu Demberelsuren" }]
+keywords = ["gnm", "openxr", "face-tracking", "avatar", "blendshapes", "tensorrt", "cuda"]
+classifiers = [
+    "Programming Language :: Python :: 3.12",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Environment :: GPU :: NVIDIA CUDA",
+]
 dependencies = [
     "numpy>=1.26.0",
     "pillow>=10.4.0",
@@ -15,6 +25,11 @@ dependencies = [
     "cuda-python>=12.0",
     "tensorrt-cu13>=11.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/d-nyamkhuu/gnm-tracker/tree/main/native"
+Documentation = "https://github.com/d-nyamkhuu/gnm-tracker/blob/main/native/README.md"
+Source = "https://github.com/d-nyamkhuu/gnm-tracker"
 
 [project.optional-dependencies]
 app = [
@@ -28,8 +43,8 @@ build = [
     "ai-edge-litert>=2.0.0",
 ]
 all = [
-    "gnm-native[app,build]",
+    "gnm-tracker[app,build]",
 ]
 
 [tool.setuptools]
-packages = ["gnm_native", "gnm_native.app"]
+packages = ["gnm_tracker", "gnm_tracker.app"]

@@ -1,5 +1,5 @@
 {
-  "name": "gnm-js",
+  "name": "gnm-tracker",
   "version": "0.2.0",
   "type": "module",
   "description": "100% client-side, zero-backend facial & Khronos OpenXR 3D avatar tracking library (Pure WGSL WebGPU + MediaPipe Turbo 60) for Three.js and any WebGL/WebGPU engine",
@@ -21,13 +21,13 @@
   ],
   "license": "MIT",
   "author": "Nyamkhuu Demberelsuren",
-  "homepage": "https://d-nyamkhuu.github.io/gnm-js/",
+  "homepage": "https://d-nyamkhuu.github.io/gnm-tracker/",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/d-nyamkhuu/gnm-js.git"
+    "url": "git+https://github.com/d-nyamkhuu/gnm-tracker.git"
   },
   "bugs": {
-    "url": "https://github.com/d-nyamkhuu/gnm-js/issues"
+    "url": "https://github.com/d-nyamkhuu/gnm-tracker/issues"
   },
   "keywords": [
     "gnm",

@@ -153,7 +153,7 @@ class GnmWebApp {
       (window as unknown as Record<string, unknown>).__gnmApp = this;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.error('[GNM-JS] Initialization failed:', err);
+      console.error('[GNM Tracker] Initialization failed:', err);
       this.runtimeBadge.textContent = 'Load Error';
       this.diagStatus.textContent = msg;
       this.setLoader(0, 'Model initialization failed', msg);
@@ -238,7 +238,7 @@ class GnmWebApp {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.error(`[GNM-JS] Failed to switch to ${mode}:`, err);
+      console.error(`[GNM Tracker] Failed to switch to ${mode}:`, err);
       this.diagStatus.textContent = msg.slice(0, 64);
       this.syncModeButtons();
       this.updateBackendUi();
@@ -287,7 +287,7 @@ class GnmWebApp {
       this.updateBackendUi();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.error('[GNM-JS] Backend switch failed:', err);
+      console.error('[GNM Tracker] Backend switch failed:', err);
       this.updateBackendUi();
       this.diagStatus.textContent = msg.slice(0, 64);
     } finally {
@@ -806,7 +806,7 @@ class GnmWebApp {
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        console.error('[GNM-JS] Frame inference error:', err);
+        console.error('[GNM Tracker] Frame inference error:', err);
         this.diagStatus.textContent = msg.slice(0, 64);
 
         // The tracker already moves to a new GPU device or to WASM by itself, so an error that

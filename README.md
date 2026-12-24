@@ -1,11 +1,11 @@
-# GNM-JS — Real-Time OpenXR Face Tracking & 3D Avatar Studio
+# GNM Tracker — Real-Time OpenXR Face Tracking & 3D Avatar Studio
 
 Real-time facial, gaze, and tongue tracking powered by [Google GNM v4.0](https://google.github.io/GNM/prediction/) driving rigged Khronos OpenXR (`XR_ANDROID_face_tracking`, 68 channels) 3D avatars — **100% locally** in the browser (WebGPU / WASM) or natively on desktop NVIDIA GPUs (TensorRT 11.5).
 
-- **Live Browser Demo:** https://d-nyamkhuu.github.io/gnm-js/
-- **Direct Turbo 60 FPS Mode:** https://d-nyamkhuu.github.io/gnm-js/?mode=turbo
+- **Live Browser Demo:** https://d-nyamkhuu.github.io/gnm-tracker/
+- **Direct Turbo 60 FPS Mode:** https://d-nyamkhuu.github.io/gnm-tracker/?mode=turbo
 
-![GNM-JS Live Tracking with Bloop](docs/images/progress_final_turbo60_bloop.png)
+![GNM Tracker Live Tracking with Bloop](docs/images/progress_final_turbo60_bloop.png)
 
 ---
 
@@ -14,8 +14,8 @@ Real-time facial, gaze, and tongue tracking powered by [Google GNM v4.0](https:/
 | Goal | What to Use | Highlights | Guide |
 | --- | --- | --- | --- |
 | **Try immediately on phone or desktop** | Web Studio (`src/`) | Zero backend · switches live between **GNM HQ** (Pure WGSL, 729 pts + tongue) and **Turbo 60** (50–60 FPS, zero throttling on iPhone 16 Pro) | [Quick Start](#quick-start-web-app) |
-| **Drive your own 3D character in JS/TS** | `gnm-js` & `gnm-js/core` SDK | Works with Three.js (OpenXR 68 + ARKit 52 auto-map) or headless with any engine (`gnm-js/core`, zero Three.js) | [Use as an SDK](#use-as-a-typescript-sdk) |
-| **Run full-size models natively on NVIDIA GPU** | Native Desktop App & Python SDK (`native/`) | PySide6 + ModernGL + **TensorRT 11.5** (`gmr_head` at about **60 FPS**, `glr_head_large` at about **21 FPS**) + headless `gnm_native` Python SDK + **383-PCA GNM Head** | [`native/README.md`](native/README.md) |
+| **Drive your own 3D character in JS/TS** | `gnm-tracker` & `gnm-tracker/core` SDK | Works with Three.js (OpenXR 68 + ARKit 52 auto-map) or headless with any engine (`gnm-tracker/core`, zero Three.js) | [Use as an SDK](#use-as-a-typescript-sdk) |
+| **Run full-size models natively on NVIDIA GPU** | Native Desktop App & Python SDK (`native/`) | PySide6 + ModernGL + **TensorRT 11.5** (`gmr_head` at about **60 FPS**, `glr_head_large` at about **21 FPS**) + headless `gnm_tracker` Python SDK + **383-PCA GNM Head** | [`native/README.md`](native/README.md) |
 
 ---
 
@@ -29,7 +29,7 @@ npm run dev
 ```
 
 Open the local URL printed by Vite. To test on a **mobile phone camera**, browsers require **HTTPS**:
-- Use the hosted demo at https://d-nyamkhuu.github.io/gnm-js/, or
+- Use the hosted demo at https://d-nyamkhuu.github.io/gnm-tracker/, or
 - Tunnel your dev server with `cloudflared tunnel --url http://127.0.0.1:5173`.
 
 Build commands:
@@ -47,19 +47,19 @@ npm run test:types    # Build the SDK and typecheck a consumer project against i
 
 ## Use as a TypeScript SDK
 
-`gnm-js` ships two ESM entrypoints so you can plug client-side tracking into any 3D app and feed any `<video>`, webcam, WebRTC stream, `<img>`, `<canvas>`, or `ImageBitmap`:
+`gnm-tracker` ships two ESM entrypoints so you can plug client-side tracking into any 3D app and feed any `<video>`, webcam, WebRTC stream, `<img>`, `<canvas>`, or `ImageBitmap`:
 
 | Entrypoint | Peer Dependency | Best For |
 | --- | --- | --- |
-| `gnm-js` ([`src/index.ts`](src/index.ts)) | `three >= 0.160` | Driving custom Three.js `.glb` avatars via `OpenXRAvatarDriver` (auto-maps OpenXR 68 and ARKit 52 / Ready Player Me) |
-| `gnm-js/core` ([`src/core.ts`](src/core.ts)) | None (zero Three.js) | Headless 68-channel OpenXR weights, 3D pose, and landmarks for Babylon.js, PlayCanvas, R3F, or WebSocket streaming |
+| `gnm-tracker` ([`src/index.ts`](src/index.ts)) | `three >= 0.160` | Driving custom Three.js `.glb` avatars via `OpenXRAvatarDriver` (auto-maps OpenXR 68 and ARKit 52 / Ready Player Me) |
+| `gnm-tracker/core` ([`src/core.ts`](src/core.ts)) | None (zero Three.js) | Headless 68-channel OpenXR weights, 3D pose, and landmarks for Babylon.js, PlayCanvas, R3F, or WebSocket streaming |
 
 ### Drive a Custom Three.js `.glb` Character
 
 ```ts
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { GnmTracker, OpenXRAvatarDriver, openCameraStream } from 'gnm-js';
+import { GnmTracker, OpenXRAvatarDriver, openCameraStream } from 'gnm-tracker';
 
 const gltf = await new GLTFLoader().loadAsync('/my-character.glb');
 scene.add(gltf.scene);
@@ -71,7 +71,7 @@ const driver = new OpenXRAvatarDriver(gltf.scene, {
 
 const tracker = await GnmTracker.create({
   mode: 'auto', // 'auto' | 'gnm' | 'turbo'
-  assetsBaseUrl: 'https://d-nyamkhuu.github.io/gnm-js/', // or self-hosted static path
+  assetsBaseUrl: 'https://d-nyamkhuu.github.io/gnm-tracker/', // or self-hosted static path
 });
 
 const cam = await openCameraStream(videoEl, { facingMode: 'user', frameRate: 60 });
@@ -88,10 +88,10 @@ await tracker.dispose();
 
 Neck, head and eye bones are found by name (Mixamo, Ready Player Me, Character Creator and similar). Check `driver.stats`, and pass `bones: { head: 'MyHeadBone' }` for other rigs.
 
-### Headless Tracking (`gnm-js/core`)
+### Headless Tracking (`gnm-tracker/core`)
 
 ```ts
-import { GnmTracker, OpenXRIdx, openxrWeightsToRecord } from 'gnm-js/core';
+import { GnmTracker, OpenXRIdx, openxrWeightsToRecord } from 'gnm-tracker/core';
 
 const tracker = await GnmTracker.create({ mode: 'turbo', assetsBaseUrl: '/assets/gnm/' });
 const frame = await tracker.predict(myCanvasOrImage, { staticImage: true });
@@ -114,12 +114,12 @@ See runnable examples in [`examples/custom-threejs-avatar.ts`](examples/custom-t
 
 ---
 
-## Use as a Native Python SDK (`gnm_native`)
+## Use as a Native Python SDK (`gnm_tracker`)
 
 If you are building a Python pipeline (OpenCV, PyTorch, Blender, Unreal/Maya bridge, or WebSocket/OSC streamer) on an NVIDIA GPU, install the headless TensorRT package (`uv pip install -e ./native`, zero PySide6/OpenGL required):
 
 ```python
-from gnm_native import GnmTrtTracker, OpenXRIdx
+from gnm_tracker import GnmTrtTracker, OpenXRIdx
 
 with GnmTrtTracker(mode="gmr") as tracker:
     frame = tracker.predict("public/samples/image_03.jpg", static_image=True)

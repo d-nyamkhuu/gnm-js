@@ -1,8 +1,8 @@
 /// <reference types="@webgpu/types" preserve="true" />
 /**
- * `gnm-js/core` — Zero-Three.js headless face & OpenXR tracking SDK.
+ * `gnm-tracker/core` — Zero-Three.js headless face & OpenXR tracking SDK.
  *
- * Use this entrypoint when integrating `gnm-js` with Babylon.js, PlayCanvas,
+ * Use this entrypoint when integrating `gnm-tracker` with Babylon.js, PlayCanvas,
  * Unity WebGL, Godot, custom WebGL/WebGPU renderers, or WebSocket streaming
  * without pulling in `three`.
  */

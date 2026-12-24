@@ -22,10 +22,10 @@ if str(NATIVE_DIR) not in sys.path:
 from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtWidgets import QApplication
 
-from gnm_native.app.gnm_head_mesh import default_gnm_head_npz_path
-from gnm_native.app.main_window import MainWindow
-from gnm_native.app.paths import default_cache_root
-from gnm_native.app.trt_gmr import discover_engines
+from gnm_tracker.app.gnm_head_mesh import default_gnm_head_npz_path
+from gnm_tracker.app.main_window import MainWindow
+from gnm_tracker.app.paths import default_cache_root
+from gnm_tracker.app.trt_gmr import discover_engines
 
 
 def resolve_source(raw: str) -> str | int:

@@ -1,7 +1,7 @@
 [project]
-name = "gnm-js-tools"
+name = "gnm-tracker-tools"
 version = "0.2.0"
-description = "Python asset generation, model conversion, and WGSL export scripts for GNM-JS"
+description = "Python asset generation, model conversion, and WGSL export scripts for GNM Tracker"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 dependencies = [

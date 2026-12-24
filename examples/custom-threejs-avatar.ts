@@ -37,7 +37,7 @@ export async function runCustomThreeJsAvatar(
   // 3. Initialize GnmTracker (auto-picks GNM HQ Pure WGSL or MediaPipe Turbo 60)
   const tracker = await GnmTracker.create({
     mode: 'auto', // 'auto' | 'gnm' | 'turbo'
-    assetsBaseUrl: 'https://d-nyamkhuu.github.io/gnm-js/', // or your own hosted './' path
+    assetsBaseUrl: 'https://d-nyamkhuu.github.io/gnm-tracker/', // or your own hosted './' path
   });
 
   // 4. Open webcam (or pass any <video> / <canvas> / <img> element!)

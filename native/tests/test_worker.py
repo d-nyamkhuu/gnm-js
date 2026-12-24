@@ -18,7 +18,7 @@ try:
 except ImportError as exc:  # pragma: no cover
     raise unittest.SkipTest(f"PySide6 not installed: {exc}") from exc
 
-from gnm_native.app import tracker_worker as tw
+from gnm_tracker.app import tracker_worker as tw
 
 FACE = np.full((48, 64, 3), 9, np.uint8)
 EMPTY = np.zeros((48, 64, 3), np.uint8)
@@ -268,7 +268,7 @@ class MainWindowTests(WorkerCase):
     def make_window(self, source="face.png", engine="gmr_a.engine"):
         from PySide6.QtCore import Signal
 
-        from gnm_native.app import main_window as mw
+        from gnm_tracker.app import main_window as mw
 
         class FakeViewport(QWidget):
             avatar_loaded = Signal(str, str)

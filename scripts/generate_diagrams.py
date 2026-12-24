@@ -5,7 +5,7 @@
 
 Writes native_architecture, web_architecture, model_comparison, gnm_model_architectures,
 tensorrt_conversion_pipeline and rig_mapping_pipeline (.svg). The facts come from
-native/gnm_native, src/ and the tables in docs/, so update both together.
+native/gnm_tracker, src/ and the tables in docs/, so update both together.
 
 Requires Pillow, which measures text so that labels that would overflow raise an error.
 """
@@ -225,7 +225,7 @@ def native_architecture() -> Diagram:
            ["Draws at the screen's refresh", "rate, whatever the tracker does"], "screen")
 
     d.rect(575, 122, 590, 136, fill=CARD, stroke=INDIGO, r=12, dash="2 4")
-    d.card(590, 136, 560, 58, "GnmTrtTracker", "[Python SDK · gnm_native]", icon="code", color=INDIGO, frame=False)
+    d.card(590, 136, 560, 58, "GnmTrtTracker", "[Python SDK · gnm_tracker]", icon="code", color=INDIGO, frame=False)
     d.text(604, 218, "No window needed: runs the same crop, engine and mapper steps on", 14, max_w=540)
     d.text(604, 238, "your own thread, and returns a TrackingFrame per image.", 14, max_w=540)
 
@@ -266,7 +266,7 @@ def web_architecture() -> Diagram:
                 "Components inside the web app; no server does any tracking (C4 level 3)",
                 "GnmTracker sends each frame to GNM HQ, which runs on the GPU, or to Turbo 60, which runs on the CPU. "
                 "Both return 68 OpenXR channels that drive one Three.js avatar.")
-    d.boundary(40, 222, 960, 588, "gnm-js/core, usable without Three.js", INDIGO)
+    d.boundary(40, 222, 960, 588, "gnm-tracker/core, usable without Three.js", INDIGO)
     d.boundary(40, 878, 960, 126, "Avatar, built on Three.js")
 
     d.card(380, 112, 280, 58, "Camera, video or photo", "[Browser media]", icon="camera", external=True)

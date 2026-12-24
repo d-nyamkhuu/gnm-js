@@ -27,12 +27,12 @@ REPO_ROOT = NATIVE_DIR.parent
 if str(NATIVE_DIR) not in sys.path:
     sys.path.insert(0, str(NATIVE_DIR))
 
-from gnm_native.app.face_roi import FaceRoiTracker
-from gnm_native.app.gl_renderer import ModernGLAvatarRenderer
-from gnm_native.app.glb_avatar import GlbAvatar, OpenXRAvatarDriver
-from gnm_native.app.openxr_mapper import OPENXR_EXPRESSION_NAMES, OpenXRExpressionMapper, OpenXRSignalPostprocessor
-from gnm_native.app.paths import default_mapper_path
-from gnm_native.app.trt_gmr import GmrTrtEngine, default_gmr_cache_dir, discover_engines
+from gnm_tracker.app.face_roi import FaceRoiTracker
+from gnm_tracker.app.gl_renderer import ModernGLAvatarRenderer
+from gnm_tracker.app.glb_avatar import GlbAvatar, OpenXRAvatarDriver
+from gnm_tracker.app.openxr_mapper import OPENXR_EXPRESSION_NAMES, OpenXRExpressionMapper, OpenXRSignalPostprocessor
+from gnm_tracker.app.paths import default_mapper_path
+from gnm_tracker.app.trt_gmr import GmrTrtEngine, default_gmr_cache_dir, discover_engines
 
 
 def require(ok: bool, message: str) -> None:

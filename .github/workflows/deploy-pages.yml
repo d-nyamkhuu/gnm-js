@@ -1,4 +1,4 @@
-name: Deploy GNM-JS to GitHub Pages
+name: Deploy GNM Tracker to GitHub Pages
 
 on:
   push:

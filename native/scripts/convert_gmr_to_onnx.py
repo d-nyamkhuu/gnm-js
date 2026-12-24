@@ -723,7 +723,7 @@ def convert_gmr_to_onnx(tflite_path: Path) -> tuple[onnx.ModelProto, dict[str, i
         )
         model = helper.make_model(
             graph,
-            producer_name="gnm-native-converter",
+            producer_name="gnm-tracker-converter",
             opset_imports=[helper.make_opsetid("", 20)],
         )
         model.ir_version = 10

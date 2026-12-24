@@ -387,7 +387,7 @@ def convert_glr_to_onnx(tflite_path: Path) -> tuple[onnx.ModelProto, dict[str, i
 
         graph_inputs = [helper.make_tensor_value_info("image", TensorProto.UINT8, reader.tensor_shape(in_ti))]
         graph = helper.make_graph(nodes, "glr_head_large_v4", graph_inputs, graph_outputs, initializer=list(initializers.values()))
-        model = helper.make_model(graph, producer_name="gnm-native-converter", opset_imports=[helper.make_opsetid("", 20)])
+        model = helper.make_model(graph, producer_name="gnm-tracker-converter", opset_imports=[helper.make_opsetid("", 20)])
         model.ir_version = 10
         stats = {"total_tflite_ops": n_ops, "fused_layernorm": len(ln_fusions), "onnx_nodes": len(nodes), "onnx_initializers": len(initializers)}
         return model, stats

@@ -10,11 +10,11 @@ import path from 'node:path';
 // Inside node_modules, so that the package's own dependencies resolve as usual.
 const cacheDir = path.resolve('node_modules/.cache');
 await mkdir(cacheDir, { recursive: true });
-const dir = await mkdtemp(path.join(cacheDir, 'gnm-js-types-'));
+const dir = await mkdtemp(path.join(cacheDir, 'gnm-tracker-types-'));
 
 const consumer = `
-import { GnmTracker, OpenXRIdx, type TrackingFrame } from 'gnm-js/core';
-import { OpenXRAvatarDriver } from 'gnm-js';
+import { GnmTracker, OpenXRIdx, type TrackingFrame } from 'gnm-tracker/core';
+import { OpenXRAvatarDriver } from 'gnm-tracker';
 import type { Object3D } from 'three';
 
 export async function run(img: HTMLImageElement, root: Object3D): Promise<number> {
@@ -33,7 +33,7 @@ const settings = {
 };
 
 try {
-  const pkg = path.join(dir, 'node_modules/gnm-js');
+  const pkg = path.join(dir, 'node_modules/gnm-tracker');
   await mkdir(pkg, { recursive: true });
   await cp('package.json', path.join(pkg, 'package.json'));
   await cp('dist-lib', path.join(pkg, 'dist-lib'), { recursive: true });
@@ -53,7 +53,7 @@ try {
     const { stdout } = spawnSync(process.execPath, [tsc, '-p', dir], { encoding: 'utf8' });
     // Errors inside third-party packages are not ours to fix.
     const errors = stdout.split('\n').filter(
-      (line) => /error TS/.test(line) && (!line.includes('node_modules/') || line.includes('/gnm-js/'))
+      (line) => /error TS/.test(line) && (!line.includes('node_modules/') || line.includes('/gnm-tracker/'))
         || /^error TS/.test(line)
     );
     assert.deepEqual(errors, [], `${name}:\n${errors.join('\n')}`);

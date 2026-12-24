@@ -1,3 +1,4 @@
+// Still uses the project's old name, so returning visitors keep their downloaded models.
 const MODEL_CACHE_NAME = 'gnm-js-models-v11';
 let cleanedOldCaches = false;
 

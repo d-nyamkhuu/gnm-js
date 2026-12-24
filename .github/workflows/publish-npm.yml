@@ -1,4 +1,4 @@
-name: Publish GNM-JS to npm
+name: Publish GNM Tracker to npm
 
 on:
   push:

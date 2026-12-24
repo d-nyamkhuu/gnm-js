@@ -1,6 +1,6 @@
 # Asset Pipeline & Release Recipes (How-to Guide)
 
-Maintainer recipes for regenerating derived `.glb` avatars, WebGPU/WGSL model weights, and publishing new `gnm-js` releases to npm.
+Maintainer recipes for regenerating derived `.glb` avatars, WebGPU/WGSL model weights, and publishing new `gnm-tracker` releases to npm.
 
 > End users do not need to run these steps — prebuilt web assets are already committed under `public/`.
 
@@ -75,7 +75,7 @@ uv run scripts/extract_gnm_729.py \
 
 ---
 
-## 3. Build & Publish `gnm-js` to npm
+## 3. Build & Publish `gnm-tracker` to npm
 
 Check types, run the tests and preview the package locally:
 
@@ -91,7 +91,7 @@ npm pack --dry-run
 - `npm run test:avatars`: the four `.glb` avatars, as in section 1.
 - `npm run test:types`: builds `dist-lib/` and typechecks a small consumer project against the packed package.
 
-Pushing any `v*` git tag triggers [`.github/workflows/publish-npm.yml`](../.github/workflows/publish-npm.yml), which typechecks, builds `dist-lib/`, verifies `gnm-js/core` has zero `three` imports, syncs `package.json` to the tag version, and publishes with provenance (`--provenance --access public`; prerelease tags like `v0.3.0-beta.1` publish under `next`):
+Pushing any `v*` git tag triggers [`.github/workflows/publish-npm.yml`](../.github/workflows/publish-npm.yml), which typechecks, builds `dist-lib/`, verifies `gnm-tracker/core` has zero `three` imports, syncs `package.json` to the tag version, and publishes with provenance (`--provenance --access public`; prerelease tags like `v0.3.0-beta.1` publish under `next`):
 
 ```bash
 git tag v0.2.1
@@ -101,3 +101,17 @@ git push origin v0.2.1
 Authentication supports either:
 1. **npm Trusted Publishing (OIDC)** configured on npmjs.com for this repository (no secret required), or
 2. An `NPM_TOKEN` automation token under **GitHub Repository Settings → Secrets and variables → Actions**.
+
+---
+
+## 4. Publish `gnm-tracker` to PyPI
+
+The same `v*` tag also triggers [`.github/workflows/publish-pypi.yml`](../.github/workflows/publish-pypi.yml), so both packages are released with the same version. It builds the wheel and source package from `native/`, runs the native tests against the installed wheel, and publishes to PyPI. The two workflows are independent: one can succeed when the other fails.
+
+- **Prereleases:** Python has its own spelling, so `v0.3.0-beta.1` is published as `0.3.0b1`. Use `alpha`, `beta` or `rc`. Other names, such as `-next.1`, work on npm but stop the PyPI build.
+- **Dry run:** start the workflow by hand from the **Actions** tab. It only builds and tests unless you clear `dry_run`.
+- **Versions are final:** PyPI never accepts the same version twice, even after you delete it.
+
+Authentication supports either:
+1. **PyPI Trusted Publishing (OIDC)**, with no secret. Before the first release, add a pending publisher at [pypi.org/manage/account/publishing](https://pypi.org/manage/account/publishing/) with project `gnm-tracker`, owner `d-nyamkhuu`, repository `gnm-tracker`, workflow `publish-pypi.yml` and no environment, or
+2. A `PYPI_API_TOKEN` secret in the same place as `NPM_TOKEN`. If it is set, it is used instead of Trusted Publishing.
